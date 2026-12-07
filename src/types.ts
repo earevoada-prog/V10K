@@ -9,6 +9,10 @@ export interface GroupConfig {
   welcomeEnabled: boolean;
   totalStickers: number;
   lastActiveAt: string;
+  isCommunity?: boolean;
+  isCommunityAnnounce?: boolean;
+  linkedParent?: string;
+  announce?: boolean;
 }
 
 export interface CommandConfig {
@@ -40,6 +44,7 @@ export interface BotStats {
   avgSendMs: number;
   welcomesSent: number;
   deletedPrivateMsgs: number;
+  communityForwardedCount: number;
 }
 
 export interface PrivateAccessCode {
@@ -75,6 +80,9 @@ export interface BotConfig {
   privateAutoClearEnabled: boolean;
   privateAccessCodes: PrivateAccessCode[];
   privateUsers: PrivateUser[];
+  communityForwardEnabled: boolean;
+  communityTargetJid: string;
+  communityTargetName: string;
   adminNumbers: string[];
   welcomeEnabled: boolean;
   welcomeMessage: string;

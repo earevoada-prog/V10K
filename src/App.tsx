@@ -64,6 +64,9 @@ const INITIAL_DASHBOARD_STATE: DashboardState = {
     privateAutoClearEnabled: true,
     privateAccessCodes: [],
     privateUsers: [],
+    communityForwardEnabled: false,
+    communityTargetJid: '',
+    communityTargetName: '',
     adminNumbers: [],
     welcomeEnabled: true,
     welcomeMessage:
@@ -96,6 +99,7 @@ const INITIAL_DASHBOARD_STATE: DashboardState = {
       avgSendMs: 0,
       welcomesSent: 0,
       deletedPrivateMsgs: 0,
+      communityForwardedCount: 0,
     },
     customized: false,
   },

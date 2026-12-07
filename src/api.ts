@@ -59,6 +59,13 @@ export async function updateBotConfig(patch: Partial<BotConfig>) {
   });
 }
 
+export async function selectCommunityTarget(target: string) {
+  return apiFetch<DashboardState>('/api/community/select', {
+    method: 'POST',
+    body: JSON.stringify({ target }),
+  });
+}
+
 export async function updateGroup(
   jid: string,
   patch: { enabled?: boolean; welcomeEnabled?: boolean; name?: string }

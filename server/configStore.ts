@@ -10,6 +10,10 @@ export interface GroupConfig {
   welcomeEnabled: boolean;
   totalStickers: number;
   lastActiveAt: string;
+  isCommunity?: boolean;
+  isCommunityAnnounce?: boolean;
+  linkedParent?: string;
+  announce?: boolean;
 }
 
 export interface CommandConfig {
@@ -41,6 +45,7 @@ export interface BotStats {
   avgSendMs: number;
   welcomesSent: number;
   deletedPrivateMsgs: number;
+  communityForwardedCount: number;
 }
 
 export interface PrivateAccessCode {
@@ -76,6 +81,9 @@ export interface BotConfig {
   privateAutoClearEnabled: boolean;
   privateAccessCodes: PrivateAccessCode[];
   privateUsers: PrivateUser[];
+  communityForwardEnabled: boolean;
+  communityTargetJid: string;
+  communityTargetName: string;
   adminNumbers: string[];
   welcomeEnabled: boolean;
   welcomeMessage: string;
@@ -102,6 +110,9 @@ export const DEFAULT_CONFIG: BotConfig = {
   privateAutoClearEnabled: true,
   privateAccessCodes: [],
   privateUsers: [],
+  communityForwardEnabled: false,
+  communityTargetJid: '',
+  communityTargetName: '',
   adminNumbers: [],
   welcomeEnabled: true,
   welcomeMessage:
@@ -134,6 +145,7 @@ export const DEFAULT_CONFIG: BotConfig = {
     avgSendMs: 0,
     welcomesSent: 0,
     deletedPrivateMsgs: 0,
+    communityForwardedCount: 0,
   },
   customized: false,
 };
@@ -189,6 +201,9 @@ export class ConfigStore {
       privateAutoClearEnabled: parsed.privateAutoClearEnabled ?? true,
       privateAccessCodes: codes,
       privateUsers: users,
+      communityForwardEnabled: Boolean(parsed.communityForwardEnabled),
+      communityTargetJid: typeof parsed.communityTargetJid === 'string' ? parsed.communityTargetJid.trim() : '',
+      communityTargetName: typeof parsed.communityTargetName === 'string' ? parsed.communityTargetName.trim() : '',
       adminNumbers: Array.isArray(parsed.adminNumbers) ? parsed.adminNumbers : [],
       commands: {
         audioSticker: parsed.commands?.audioSticker || DEFAULT_CONFIG.commands.audioSticker,
@@ -251,6 +266,15 @@ export class ConfigStore {
       privateUsers: Array.isArray(patch.privateUsers)
         ? patch.privateUsers
         : this.config.privateUsers,
+      communityForwardEnabled: patch.communityForwardEnabled ?? this.config.communityForwardEnabled,
+      communityTargetJid:
+        typeof patch.communityTargetJid === 'string'
+          ? patch.communityTargetJid.trim()
+          : this.config.communityTargetJid,
+      communityTargetName:
+        typeof patch.communityTargetName === 'string'
+          ? patch.communityTargetName.trim()
+          : this.config.communityTargetName,
       adminNumbers: cleanAdmins,
       commands: {
         audioSticker: patch.commands?.audioSticker || this.config.commands.audioSticker,
@@ -303,6 +327,10 @@ export class ConfigStore {
       welcomeEnabled: partial?.welcomeEnabled ?? this.config.welcomeEnabled,
       totalStickers: 0,
       lastActiveAt: now,
+      ...(partial?.isCommunity !== undefined ? { isCommunity: partial.isCommunity } : {}),
+      ...(partial?.isCommunityAnnounce !== undefined ? { isCommunityAnnounce: partial.isCommunityAnnounce } : {}),
+      ...(partial?.linkedParent ? { linkedParent: partial.linkedParent } : {}),
+      ...(partial?.announce !== undefined ? { announce: partial.announce } : {}),
     };
     this.config.groups = [created, ...this.config.groups];
     this.config.customized = true;
@@ -362,6 +390,11 @@ export class ConfigStore {
 
   recordDeletedPrivateMsg(): void {
     this.config.stats.deletedPrivateMsgs += 1;
+    this.persist(this.config);
+  }
+
+  recordCommunityForward(): void {
+    this.config.stats.communityForwardedCount += 1;
     this.persist(this.config);
   }
 

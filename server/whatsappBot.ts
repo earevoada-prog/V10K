@@ -943,6 +943,11 @@ class WhatsAppBotManager extends EventEmitter {
           this.emit('update', this.getSnapshot());
           markPromptReady();
           this.startHealthMonitor();
+          setTimeout(() => {
+            if (this.sock === sock && this.state === 'connected') {
+              this.syncParticipatingGroups().catch(() => {});
+            }
+          }, 2000).unref();
         }
 
         if (connection === 'close') {
@@ -1115,13 +1120,216 @@ class WhatsAppBotManager extends EventEmitter {
     try {
       const groups = await this.sock.groupFetchAllParticipating();
       for (const [jid, meta] of Object.entries(groups)) {
-        configStore.upsertGroup(jid, meta.subject);
+        configStore.upsertGroup(jid, meta.subject, {
+          isCommunity: Boolean(meta.isCommunity),
+          isCommunityAnnounce: Boolean(meta.isCommunityAnnounce),
+          ...(meta.linkedParent ? { linkedParent: meta.linkedParent } : {}),
+          announce: Boolean(meta.announce),
+        });
         this.setCachedGroupMetadata(meta);
       }
-      this.addLog('info', `${Object.keys(groups).length} grupo(s) sincronizado(s) com o painel.`);
+      this.addLog('info', `${Object.keys(groups).length} grupo(s) e comunidade(s) sincronizado(s) com o painel.`);
       this.emit('update', this.getSnapshot());
     } catch (err) {
       this.addLog('warn', `Não foi possível listar grupos: ${(err as Error).message}`);
+    }
+  }
+
+  private isBotGroupAdmin(meta: GroupMetadata, sock: WASocket): boolean {
+    const botId = (sock.user?.id || '').split('@')[0].split(':')[0];
+    const botLid = ((sock.user as { lid?: string } | undefined)?.lid || '').split('@')[0].split(':')[0];
+    return meta.participants.some((p) => {
+      if (p.admin !== 'admin' && p.admin !== 'superadmin') return false;
+      const pId = (p.id || '').split('@')[0].split(':')[0];
+      const pPn = (p.phoneNumber || '').split('@')[0].split(':')[0];
+      const pLid = (p.lid || '').split('@')[0].split(':')[0];
+      return Boolean(
+        (botId && (pId === botId || pPn === botId)) ||
+          (botLid && (pId === botLid || pLid === botLid))
+      );
+    });
+  }
+
+  private async resolveCommunityPostableTarget(
+    sock: WASocket,
+    targetJid: string
+  ): Promise<{ jid: string; name: string }> {
+    const cfg = configStore.get();
+    const cfgEntry = cfg.groups.find((g) => g.jid === targetJid);
+    let meta = this.groupMetadataCache.get(targetJid)?.data;
+    if (!meta && !cfgEntry?.isCommunity && cfgEntry) {
+      return {
+        jid: targetJid,
+        name: cfgEntry.name || cfg.communityTargetName || targetJid,
+      };
+    }
+
+    if (!meta) {
+      meta = await sock.groupMetadata(targetJid).catch(() => undefined);
+      if (meta) this.setCachedGroupMetadata(meta);
+    }
+
+    const isParentCommunity = Boolean(meta?.isCommunity || cfgEntry?.isCommunity);
+    if (!isParentCommunity) {
+      return {
+        jid: targetJid,
+        name: meta?.subject || cfgEntry?.name || cfg.communityTargetName || targetJid,
+      };
+    }
+
+    let linkedGroups = configStore.get().groups.filter((g) => g.linkedParent === targetJid);
+    if (linkedGroups.length === 0) {
+      await this.syncParticipatingGroups().catch(() => {});
+      linkedGroups = configStore.get().groups.filter((g) => g.linkedParent === targetJid);
+    }
+
+    if (linkedGroups.length > 0) {
+      const announceGroup = linkedGroups.find((g) => g.isCommunityAnnounce);
+      const openSubgroup = linkedGroups.find((g) => !g.isCommunityAnnounce && !g.announce);
+      if (announceGroup) {
+        const announceMeta =
+          this.groupMetadataCache.get(announceGroup.jid)?.data ||
+          (await sock.groupMetadata(announceGroup.jid).catch(() => undefined));
+        if (announceMeta) this.setCachedGroupMetadata(announceMeta);
+        const canPostInAnnounce =
+          !announceMeta?.announce || this.isBotGroupAdmin(announceMeta, sock);
+        if (canPostInAnnounce || !openSubgroup) {
+          return {
+            jid: announceGroup.jid,
+            name: announceGroup.name || `${meta?.subject || cfgEntry?.name || 'Comunidade'} (Avisos)`,
+          };
+        }
+      }
+      const chosen = openSubgroup || linkedGroups[0];
+      return {
+        jid: chosen.jid,
+        name: chosen.name || meta?.subject || cfgEntry?.name || chosen.jid,
+      };
+    }
+
+    return {
+      jid: targetJid,
+      name: meta?.subject || cfgEntry?.name || cfg.communityTargetName || targetJid,
+    };
+  }
+
+  async resolveAndSelectCommunity(rawTarget: string): Promise<{ jid: string; name: string }> {
+    const trimmed = rawTarget.trim();
+    if (!trimmed) {
+      configStore.update({ communityTargetJid: '', communityTargetName: '' });
+      this.emit('update', this.getSnapshot());
+      return { jid: '', name: '' };
+    }
+
+    const inviteMatch = trimmed.match(/chat\.whatsapp\.com\/(?:invite\/)?([A-Za-z0-9_-]{10,45})/i);
+    if (inviteMatch?.[1]) {
+      if (!this.sock || this.state !== 'connected') {
+        throw new Error('Conecte o WhatsApp primeiro para validar e entrar pelo link da comunidade.');
+      }
+      const code = inviteMatch[1];
+      let info: GroupMetadata;
+      try {
+        info = await this.sock.groupGetInviteInfo(code);
+      } catch {
+        throw new Error('Link de comunidade ou grupo inválido ou expirado.');
+      }
+
+      const cached = this.groupMetadataCache.get(info.id)?.data;
+      if (!cached) {
+        try {
+          await this.sock.groupAcceptInvite(code);
+        } catch (err) {
+          const msg = (err as Error)?.message || '';
+          if (!/already|409|conflict|participant/i.test(msg)) {
+            throw new Error(`Não foi possível entrar pelo link: ${msg}`);
+          }
+        }
+      }
+
+      await this.syncParticipatingGroups();
+      const resolved = await this.resolveCommunityPostableTarget(this.sock, info.id);
+      const displayName = resolved.name || info.subject || resolved.jid;
+      configStore.update({
+        communityTargetJid: resolved.jid,
+        communityTargetName: displayName,
+      });
+      this.addLog(
+        'success',
+        `Destino da comunidade definido via link: "${displayName}".`,
+        'Comunidade'
+      );
+      this.emit('update', this.getSnapshot());
+      return { jid: resolved.jid, name: displayName };
+    }
+
+    const normalizedJid = trimmed.endsWith('@g.us')
+      ? trimmed
+      : /^[0-9-]{10,}$/.test(trimmed)
+        ? `${trimmed}@g.us`
+        : '';
+    if (!normalizedJid) {
+      throw new Error('Informe um link válido (https://chat.whatsapp.com/...) ou o ID do grupo/comunidade.');
+    }
+
+    let resolved: { jid: string; name: string } = {
+      jid: normalizedJid,
+      name:
+        configStore.get().groups.find((g) => g.jid === normalizedJid)?.name ||
+        normalizedJid.replace('@g.us', ''),
+    };
+    if (this.sock && this.state === 'connected') {
+      resolved = await this.resolveCommunityPostableTarget(this.sock, normalizedJid);
+    }
+
+    configStore.update({
+      communityTargetJid: resolved.jid,
+      communityTargetName: resolved.name,
+    });
+    this.addLog('info', `Destino da comunidade atualizado para "${resolved.name}".`, 'Comunidade');
+    this.emit('update', this.getSnapshot());
+    return resolved;
+  }
+
+  private async forwardStickerToCommunity(payload: {
+    sourceJid: string;
+    webpBuffer: Buffer;
+    audioBuffer: Buffer | null;
+    durationSec: number;
+    isAnimated: boolean;
+  }): Promise<void> {
+    if (!this.sock || this.state !== 'connected') return;
+    const cfg = configStore.get();
+    if (!cfg.communityForwardEnabled || !cfg.communityTargetJid) return;
+
+    try {
+      const target = await this.resolveCommunityPostableTarget(this.sock, cfg.communityTargetJid);
+      if (!target.jid || target.jid === payload.sourceJid) {
+        return;
+      }
+      await this.sendStickerToGroup(
+        target.jid,
+        payload.webpBuffer,
+        payload.audioBuffer,
+        undefined,
+        false,
+        payload.durationSec,
+        undefined,
+        false,
+        payload.isAnimated
+      );
+      configStore.recordCommunityForward();
+      this.addLog(
+        'info',
+        `Figurinha enviada para a comunidade "${target.name}".`,
+        'Comunidade'
+      );
+    } catch (err) {
+      const msg = (err as Error)?.message || 'Erro ao enviar na comunidade.';
+      this.addLog(
+        'warn',
+        `Não foi possível enviar a figurinha na comunidade: ${msg}`,
+        'Comunidade'
+      );
     }
   }
 
@@ -1488,6 +1696,12 @@ class WhatsAppBotManager extends EventEmitter {
     if (!msg.message) return;
 
     const rawText = extractMessageText(msg);
+    const quotedTextEarly = extractQuotedText(msg);
+    const mediaMsgEarly = hasDirectOrQuotedMedia(msg);
+    if (!rawText && !quotedTextEarly && !mediaMsgEarly) {
+      return;
+    }
+
     const requesterName = resolveRequesterLabel(msg);
     const privateUser = configStore.findPrivateUser(jid, altJid, phoneDigits);
 
@@ -1621,9 +1835,9 @@ class WhatsAppBotManager extends EventEmitter {
       return;
     }
 
-    const quotedText = extractQuotedText(msg);
+    const quotedText = quotedTextEarly;
     const socialUrl = extractFirstSupportedUrl(restText) || extractFirstSupportedUrl(quotedText);
-    const mediaMsg = hasDirectOrQuotedMedia(msg);
+    const mediaMsg = mediaMsgEarly;
 
     if ((isAudioCmd || isStickerCmd) && !socialUrl && !mediaMsg) {
       const sentHint = await this.withGroupSendLock(jid, () =>
@@ -1664,17 +1878,8 @@ class WhatsAppBotManager extends EventEmitter {
           return;
         }
       }
-      if (!isAdmin && cfg.privateAutoClearEnabled) {
-        const sentGuide = await this.withGroupSendLock(jid, () =>
-          sock.sendMessage(
-            jid,
-            {
-              text: `Envie uma foto, vídeo ou link (Instagram, TikTok ou X), ou use *${cfg.prefix}${cfg.commands.menu[0]}* para ver os comandos.`,
-            },
-            { quoted: msg }
-          )
-        ).catch(() => undefined);
-        this.schedulePrivateChatClear(sock, jid, sentGuide || msg);
+      if (!isAdmin && cfg.privateAutoClearEnabled && rawText) {
+        this.schedulePrivateChatClear(sock, jid, msg);
       }
       return;
     }
@@ -2098,6 +2303,15 @@ class WhatsAppBotManager extends EventEmitter {
       );
       if (job.isPrivate && configStore.get().privateAutoClearEnabled) {
         this.schedulePrivateChatClear(job.sock, job.groupJid, sentMessage || job.msg, job.id);
+      }
+      if (configStore.get().communityForwardEnabled && configStore.get().communityTargetJid) {
+        void this.forwardStickerToCommunity({
+          sourceJid: job.groupJid,
+          webpBuffer: result.webpBuffer,
+          audioBuffer: result.audioBuffer,
+          durationSec: result.durationSec,
+          isAnimated: result.isAnimated,
+        });
       }
     } catch (err) {
       if (job.timedOut || signal?.aborted) {

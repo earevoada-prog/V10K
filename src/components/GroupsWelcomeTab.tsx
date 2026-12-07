@@ -3,11 +3,13 @@ import {
   Check,
   Copy,
   KeyRound,
+  Link2,
   Lock,
   MessageSquareLock,
   Plus,
   RefreshCw,
   Save,
+  Share2,
   ShieldAlert,
   Trash2,
   UserCheck,
@@ -20,6 +22,7 @@ import {
   deleteGroup,
   deletePrivateCode,
   deletePrivateUser,
+  selectCommunityTarget,
   syncWhatsAppGroups,
   updateBotConfig,
   updateGroup,
@@ -53,6 +56,69 @@ export function GroupsWelcomeTab({ data, onStateUpdate }: GroupsWelcomeTabProps)
   const [copiedCode, setCopiedCode] = useState<string | null>(null);
   const [manualPhoneInput, setManualPhoneInput] = useState('');
   const [manualNameInput, setManualNameInput] = useState('');
+  const [communityBusy, setCommunityBusy] = useState(false);
+  const [communityLinkInput, setCommunityLinkInput] = useState('');
+
+  async function handleToggleCommunityForward() {
+    setCommunityBusy(true);
+    setErrorMsg(null);
+    setFeedback(null);
+    try {
+      const nextState = !config.communityForwardEnabled;
+      const next = await updateBotConfig({ communityForwardEnabled: nextState });
+      onStateUpdate(next);
+      setFeedback(
+        nextState
+          ? config.communityTargetJid
+            ? `Envio automático na comunidade ativado para "${config.communityTargetName || config.communityTargetJid}".`
+            : 'Envio na comunidade ativado! Agora selecione sua comunidade ou cole o link dela abaixo.'
+          : 'Envio automático na comunidade desativado.'
+      );
+    } catch (err) {
+      setErrorMsg((err as Error).message);
+    } finally {
+      setCommunityBusy(false);
+    }
+  }
+
+  async function handleSelectCommunityJid(jid: string) {
+    setCommunityBusy(true);
+    setErrorMsg(null);
+    setFeedback(null);
+    try {
+      const next = await selectCommunityTarget(jid);
+      onStateUpdate(next);
+      setFeedback(
+        next.config.communityTargetJid
+          ? `Comunidade de destino definida: "${next.config.communityTargetName || next.config.communityTargetJid}".`
+          : 'Destino da comunidade removido.'
+      );
+    } catch (err) {
+      setErrorMsg((err as Error).message);
+    } finally {
+      setCommunityBusy(false);
+    }
+  }
+
+  async function handleApplyCommunityLink(e: FormEvent) {
+    e.preventDefault();
+    if (!communityLinkInput.trim()) return;
+    setCommunityBusy(true);
+    setErrorMsg(null);
+    setFeedback(null);
+    try {
+      const next = await selectCommunityTarget(communityLinkInput.trim());
+      onStateUpdate(next);
+      setCommunityLinkInput('');
+      setFeedback(
+        `Comunidade configurada com sucesso: "${next.config.communityTargetName || next.config.communityTargetJid}".`
+      );
+    } catch (err) {
+      setErrorMsg((err as Error).message);
+    } finally {
+      setCommunityBusy(false);
+    }
+  }
 
   async function handleTogglePrivateMode() {
     setPrivateBusy(true);
@@ -244,6 +310,19 @@ export function GroupsWelcomeTab({ data, onStateUpdate }: GroupsWelcomeTabProps)
 
   const privateCodes = config.privateAccessCodes || [];
   const privateUsers = config.privateUsers || [];
+  const sortedCommunityOptions = [...config.groups].sort((a, b) => {
+    const score = (g: typeof a) =>
+      g.isCommunityAnnounce ? 0 : g.isCommunity ? 1 : g.linkedParent ? 2 : 3;
+    const diff = score(a) - score(b);
+    return diff !== 0 ? diff : a.name.localeCompare(b.name);
+  });
+
+  function formatGroupOptionLabel(g: (typeof config.groups)[number]): string {
+    if (g.isCommunityAnnounce) return `Comunidade (Avisos) · ${g.name}`;
+    if (g.isCommunity) return `Comunidade · ${g.name}`;
+    if (g.linkedParent) return `Subgrupo de Comunidade · ${g.name}`;
+    return `Grupo · ${g.name}`;
+  }
 
   return (
     <div className="space-y-6">
@@ -587,6 +666,162 @@ export function GroupsWelcomeTab({ data, onStateUpdate }: GroupsWelcomeTabProps)
         </div>
       </section>
 
+      {/* Auto-Forward All Created Stickers to Community Showcase */}
+      <section className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+        <div
+          className={`p-6 border-b border-slate-200 flex flex-wrap items-center justify-between gap-4 ${
+            config.communityForwardEnabled ? 'bg-emerald-50/50' : 'bg-white'
+          }`}
+        >
+          <div className="flex items-start gap-3.5">
+            <div
+              className={`w-10 h-10 rounded-lg border flex items-center justify-center shrink-0 ${
+                config.communityForwardEnabled
+                  ? 'bg-emerald-600 border-emerald-700 text-white'
+                  : 'bg-slate-100 border-slate-200 text-slate-600'
+              }`}
+            >
+              <Share2 className="w-5 h-5" />
+            </div>
+            <div>
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 className="text-base font-semibold text-slate-900">
+                  Enviar Todas as Figurinhas na Comunidade
+                </h2>
+                <span
+                  className={`text-xs font-semibold ${
+                    config.communityForwardEnabled ? 'text-emerald-700' : 'text-slate-500'
+                  }`}
+                >
+                  · {config.communityForwardEnabled ? 'Ativado' : 'Desativado'}
+                </span>
+              </div>
+              <p className="text-xs text-slate-600 mt-1 max-w-2xl">
+                Cada figurinha criada nos grupos ou no privado é enviada automaticamente uma por uma para a comunidade escolhida (mantendo o apagamento automático do privado normalmente).
+              </p>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            disabled={communityBusy}
+            onClick={handleToggleCommunityForward}
+            className={`inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 ${
+              config.communityForwardEnabled
+                ? 'bg-slate-900 hover:bg-slate-800 text-white'
+                : 'bg-emerald-600 hover:bg-emerald-700 text-white'
+            }`}
+          >
+            <Share2 className="w-3.5 h-3.5" />
+            {config.communityForwardEnabled ? 'Desativar envio na comunidade' : 'Ativar envio na comunidade'}
+          </button>
+        </div>
+
+        <div className="p-6 space-y-5">
+          <div className="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-slate-200">
+            <div className="text-xs text-slate-700">
+              {config.communityTargetJid ? (
+                <span>
+                  Destino atual:{' '}
+                  <strong className="text-slate-900">
+                    {config.communityTargetName || config.communityTargetJid}
+                  </strong>{' '}
+                  <span className="font-mono text-slate-500">({config.communityTargetJid})</span>
+                </span>
+              ) : (
+                <span className="text-slate-500">
+                  Nenhuma comunidade selecionada ainda. Escolha na lista abaixo ou cole o link da comunidade.
+                </span>
+              )}
+            </div>
+
+            <div className="flex items-center gap-3 shrink-0">
+              <span className="text-xs font-mono tabular-nums text-slate-600">
+                {config.stats?.communityForwardedCount ?? 0} figurinha(s) enviada(s)
+              </span>
+              {config.communityTargetJid && (
+                <button
+                  type="button"
+                  disabled={communityBusy}
+                  onClick={() => handleSelectCommunityJid('')}
+                  className="text-xs text-red-600 hover:text-red-700 font-medium whitespace-nowrap"
+                >
+                  Limpar destino
+                </button>
+              )}
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+            <div className="space-y-1.5">
+              <label className="block text-xs font-medium text-slate-700" htmlFor="community-select">
+                Selecionar comunidade ou grupo sincronizado do seu WhatsApp
+              </label>
+              <div className="flex items-center gap-2">
+                <select
+                  id="community-select"
+                  disabled={communityBusy}
+                  value={config.communityTargetJid || ''}
+                  onChange={(e) => handleSelectCommunityJid(e.target.value)}
+                  className="w-full px-3 py-2 text-xs bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-emerald-600"
+                >
+                  <option value="">
+                    {sortedCommunityOptions.length === 0
+                      ? 'Conecte o WhatsApp ou sincronize para listar...'
+                      : 'Escolha sua comunidade ou grupo...'}
+                  </option>
+                  {sortedCommunityOptions.map((g) => (
+                    <option key={g.jid} value={g.jid}>
+                      {formatGroupOptionLabel(g)}
+                    </option>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  disabled={bot.connectionState !== 'connected' || syncing}
+                  onClick={handleSync}
+                  title="Sincronizar comunidades e grupos"
+                  className="inline-flex items-center gap-1.5 px-3 py-2 bg-slate-100 hover:bg-slate-200 disabled:opacity-50 text-slate-700 text-xs font-medium rounded-lg whitespace-nowrap shrink-0"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${syncing ? 'animate-spin' : ''}`} />
+                  Sincronizar
+                </button>
+              </div>
+              <p className="text-[11px] text-slate-500">
+                Suas comunidades e subgrupos aparecem automaticamente aqui quando o WhatsApp está conectado.
+              </p>
+            </div>
+
+            <form onSubmit={handleApplyCommunityLink} className="space-y-1.5">
+              <label className="block text-xs font-medium text-slate-700" htmlFor="community-link">
+                Ou colar link de convite da comunidade / grupo
+              </label>
+              <div className="flex items-center gap-2">
+                <input
+                  id="community-link"
+                  type="text"
+                  value={communityLinkInput}
+                  onChange={(e) => setCommunityLinkInput(e.target.value)}
+                  placeholder="https://chat.whatsapp.com/... ou 120363...@g.us"
+                  className="w-full px-3 py-2 text-xs font-mono bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-emerald-600"
+                />
+                <button
+                  type="submit"
+                  disabled={communityBusy || !communityLinkInput.trim()}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-slate-900 hover:bg-slate-800 disabled:opacity-50 text-white text-xs font-medium rounded-lg whitespace-nowrap shrink-0"
+                >
+                  <Link2 className="w-3.5 h-3.5" />
+                  Usar link
+                </button>
+              </div>
+              <p className="text-[11px] text-slate-500">
+                Se o link for da comunidade, o bot entra automaticamente (se ainda não estiver) e usa o canal de avisos/subgrupo vinculado.
+              </p>
+            </form>
+          </div>
+        </div>
+      </section>
+
       {/* Group-Only Rule Bar */}
       <div className="bg-white border border-slate-200 rounded-xl p-5 flex flex-wrap items-center justify-between gap-4">
         <div className="flex items-center gap-3">
@@ -710,7 +945,18 @@ export function GroupsWelcomeTab({ data, onStateUpdate }: GroupsWelcomeTabProps)
               <tbody className="divide-y divide-slate-200 text-sm">
                 {config.groups.map((grp) => (
                   <tr key={grp.jid} className="hover:bg-slate-50/60">
-                    <td className="py-2.5 px-6 font-medium text-slate-900">{grp.name}</td>
+                    <td className="py-2.5 px-6 font-medium text-slate-900">
+                      <div>{grp.name}</div>
+                      {(grp.isCommunityAnnounce || grp.isCommunity || grp.linkedParent) && (
+                        <div className="text-[11px] font-normal text-slate-500">
+                          {grp.isCommunityAnnounce
+                            ? 'Comunidade · Canal de Avisos'
+                            : grp.isCommunity
+                              ? 'Comunidade Principal'
+                              : 'Subgrupo de Comunidade'}
+                        </div>
+                      )}
+                    </td>
                     <td className="py-2.5 px-4 text-xs font-mono text-slate-500">{grp.jid}</td>
                     <td className="py-2.5 px-4 text-right font-mono tabular-nums text-slate-700">
                       {grp.totalStickers}
