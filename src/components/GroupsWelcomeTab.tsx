@@ -1,0 +1,858 @@
+import { useState, type FormEvent } from 'react';
+import {
+  Check,
+  Copy,
+  KeyRound,
+  Lock,
+  MessageSquareLock,
+  Plus,
+  RefreshCw,
+  Save,
+  ShieldAlert,
+  Trash2,
+  UserCheck,
+  Users,
+} from 'lucide-react';
+import {
+  addGroup,
+  addPrivateUser,
+  createPrivateCode,
+  deleteGroup,
+  deletePrivateCode,
+  deletePrivateUser,
+  syncWhatsAppGroups,
+  updateBotConfig,
+  updateGroup,
+  updatePrivateCode,
+  updatePrivateUser,
+} from '../api';
+import type { DashboardState } from '../types';
+
+interface GroupsWelcomeTabProps {
+  data: DashboardState;
+  onStateUpdate: (next: DashboardState) => void;
+}
+
+export function GroupsWelcomeTab({ data, onStateUpdate }: GroupsWelcomeTabProps) {
+  const { config, bot } = data;
+  const [newJid, setNewJid] = useState('');
+  const [newName, setNewName] = useState('');
+  const [welcomeEnabled, setWelcomeEnabled] = useState(config.welcomeEnabled);
+  const [autoRegister, setAutoRegister] = useState(config.autoRegisterGroups);
+  const [deleteNonAdminPv, setDeleteNonAdminPv] = useState(config.deleteNonAdminPrivateMsgs ?? true);
+  const [adminNumbersText, setAdminNumbersText] = useState((config.adminNumbers || []).join(', '));
+  const [welcomeText, setWelcomeText] = useState(config.welcomeMessage);
+  const [saving, setSaving] = useState(false);
+  const [syncing, setSyncing] = useState(false);
+  const [feedback, setFeedback] = useState<string | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  const [privateBusy, setPrivateBusy] = useState(false);
+  const [codeMaxUsers, setCodeMaxUsers] = useState('50');
+  const [customCodeInput, setCustomCodeInput] = useState('');
+  const [copiedCode, setCopiedCode] = useState<string | null>(null);
+  const [manualPhoneInput, setManualPhoneInput] = useState('');
+  const [manualNameInput, setManualNameInput] = useState('');
+
+  async function handleTogglePrivateMode() {
+    setPrivateBusy(true);
+    setErrorMsg(null);
+    setFeedback(null);
+    try {
+      const nextState = !config.privateModeEnabled;
+      const next = await updateBotConfig({ privateModeEnabled: nextState });
+      onStateUpdate(next);
+      setFeedback(
+        nextState
+          ? 'Modo Privado ativado! Usuários cadastrados por código já podem pedir figurinhas no privado.'
+          : 'Modo Privado desativado. O bot voltou a responder exclusivamente nos grupos.'
+      );
+    } catch (err) {
+      setErrorMsg((err as Error).message);
+    } finally {
+      setPrivateBusy(false);
+    }
+  }
+
+  async function handleToggleAutoClear(checked: boolean) {
+    setPrivateBusy(true);
+    setErrorMsg(null);
+    try {
+      const next = await updateBotConfig({ privateAutoClearEnabled: checked });
+      onStateUpdate(next);
+    } catch (err) {
+      setErrorMsg((err as Error).message);
+    } finally {
+      setPrivateBusy(false);
+    }
+  }
+
+  async function handleCreateCode(e: FormEvent) {
+    e.preventDefault();
+    setPrivateBusy(true);
+    setErrorMsg(null);
+    setFeedback(null);
+    try {
+      const limit = Math.max(1, Math.min(5000, Number(codeMaxUsers) || 50));
+      const next = await createPrivateCode(limit, customCodeInput);
+      onStateUpdate(next);
+      setCustomCodeInput('');
+      setFeedback(`Código gerado com limite de ${limit} pessoa(s).`);
+    } catch (err) {
+      setErrorMsg((err as Error).message);
+    } finally {
+      setPrivateBusy(false);
+    }
+  }
+
+  async function handleToggleCodeActive(code: string, active: boolean) {
+    setErrorMsg(null);
+    try {
+      onStateUpdate(await updatePrivateCode(code, { active }));
+    } catch (err) {
+      setErrorMsg((err as Error).message);
+    }
+  }
+
+  async function handleDeleteCode(code: string) {
+    setErrorMsg(null);
+    try {
+      onStateUpdate(await deletePrivateCode(code));
+    } catch (err) {
+      setErrorMsg((err as Error).message);
+    }
+  }
+
+  function handleCopyCode(code: string) {
+    navigator.clipboard.writeText(code);
+    setCopiedCode(code);
+    setTimeout(() => setCopiedCode(null), 1600);
+  }
+
+  async function handleAddManualUser(e: FormEvent) {
+    e.preventDefault();
+    if (!manualPhoneInput.trim()) return;
+    setPrivateBusy(true);
+    setErrorMsg(null);
+    setFeedback(null);
+    try {
+      const next = await addPrivateUser(manualPhoneInput, manualNameInput);
+      onStateUpdate(next);
+      setManualPhoneInput('');
+      setManualNameInput('');
+      setFeedback('Número cadastrado manualmente para atendimento no privado.');
+    } catch (err) {
+      setErrorMsg((err as Error).message);
+    } finally {
+      setPrivateBusy(false);
+    }
+  }
+
+  async function handleToggleUserEnabled(id: string, enabled: boolean) {
+    setErrorMsg(null);
+    try {
+      onStateUpdate(await updatePrivateUser(id, { enabled }));
+    } catch (err) {
+      setErrorMsg((err as Error).message);
+    }
+  }
+
+  async function handleDeleteUser(id: string) {
+    setErrorMsg(null);
+    try {
+      onStateUpdate(await deletePrivateUser(id));
+    } catch (err) {
+      setErrorMsg((err as Error).message);
+    }
+  }
+
+  async function handleSync() {
+    setSyncing(true);
+    setFeedback(null);
+    setErrorMsg(null);
+    try {
+      const next = await syncWhatsAppGroups();
+      onStateUpdate(next);
+      setFeedback('Lista de grupos sincronizada com o WhatsApp.');
+    } catch (err) {
+      setErrorMsg((err as Error).message);
+    } finally {
+      setSyncing(false);
+    }
+  }
+
+  async function handleAddGroup(e: FormEvent) {
+    e.preventDefault();
+    if (!newJid.trim()) return;
+    setFeedback(null);
+    setErrorMsg(null);
+    try {
+      const next = await addGroup(newJid, newName);
+      onStateUpdate(next);
+      setNewJid('');
+      setNewName('');
+    } catch (err) {
+      setErrorMsg((err as Error).message);
+    }
+  }
+
+  async function handleToggleGroup(jid: string, field: 'enabled' | 'welcomeEnabled', val: boolean) {
+    onStateUpdate(await updateGroup(jid, { [field]: val }));
+  }
+
+  async function handleDeleteGroup(jid: string) {
+    onStateUpdate(await deleteGroup(jid));
+  }
+
+  async function handleSaveSettings() {
+    setSaving(true);
+    setFeedback(null);
+    setErrorMsg(null);
+    try {
+      const adminNumbers = adminNumbersText
+        .split(',')
+        .map((n) => n.replace(/\D/g, ''))
+        .filter((n) => n.length >= 8);
+
+      const next = await updateBotConfig({
+        welcomeEnabled,
+        autoRegisterGroups: autoRegister,
+        deleteNonAdminPrivateMsgs: deleteNonAdminPv,
+        adminNumbers,
+        welcomeMessage: welcomeText,
+      });
+      onStateUpdate(next);
+      setFeedback('Configurações de grupos, privado e boas-vindas salvas.');
+    } catch (err) {
+      setErrorMsg((err as Error).message);
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  function insertPlaceholder(tag: string) {
+    setWelcomeText((prev) => `${prev}${prev.endsWith(' ') || prev.endsWith('\n') ? '' : ' '}${tag}`);
+  }
+
+  const previewWelcome = welcomeText
+    .replace(/\{nome\}/gi, '@Gabriel @Marina @Lucas')
+    .replace(/\{grupo\}/gi, config.groups[0]?.name || 'Grupo dos Amigos')
+    .replace(
+      /\{comandos\}/gi,
+      `${config.prefix}${config.commands.audioSticker[0]} · ${config.prefix}${config.commands.sticker[0]} · ${config.prefix}${config.commands.menu[0]}`
+    );
+
+  const privateCodes = config.privateAccessCodes || [];
+  const privateUsers = config.privateUsers || [];
+
+  return (
+    <div className="space-y-6">
+      {errorMsg && (
+        <div className="p-3 rounded-lg bg-red-50 border border-red-200 text-xs text-red-700">
+          {errorMsg}
+        </div>
+      )}
+
+      {feedback && (
+        <div className="p-3 rounded-lg bg-emerald-50 border border-emerald-200 text-xs text-emerald-800">
+          {feedback}
+        </div>
+      )}
+
+      {/* Private Mode with Invite Codes & Auto-Clear */}
+      <section className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+        <div
+          className={`p-6 border-b border-slate-200 flex flex-wrap items-center justify-between gap-4 ${
+            config.privateModeEnabled ? 'bg-emerald-50/50' : 'bg-white'
+          }`}
+        >
+          <div className="flex items-start gap-3.5">
+            <div
+              className={`w-10 h-10 rounded-lg border flex items-center justify-center shrink-0 ${
+                config.privateModeEnabled
+                  ? 'bg-emerald-600 border-emerald-700 text-white'
+                  : 'bg-slate-100 border-slate-200 text-slate-600'
+              }`}
+            >
+              <MessageSquareLock className="w-5 h-5" />
+            </div>
+            <div>
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 className="text-base font-semibold text-slate-900">
+                  Atendimento no Privado por Código
+                </h2>
+                <span
+                  className={`text-xs font-semibold ${
+                    config.privateModeEnabled ? 'text-emerald-700' : 'text-slate-500'
+                  }`}
+                >
+                  · {config.privateModeEnabled ? 'Ativado' : 'Desativado'}
+                </span>
+              </div>
+              <p className="text-xs text-slate-600 mt-1 max-w-2xl">
+                Quando ativado, quem enviar um código válido no privado tem o número cadastrado automaticamente (até o limite escolhido), recebe aviso de fila quando houver mais pessoas e a conversa é apagada após a entrega.
+              </p>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            disabled={privateBusy}
+            onClick={handleTogglePrivateMode}
+            className={`inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 ${
+              config.privateModeEnabled
+                ? 'bg-slate-900 hover:bg-slate-800 text-white'
+                : 'bg-emerald-600 hover:bg-emerald-700 text-white'
+            }`}
+          >
+            {config.privateModeEnabled ? (
+              <>
+                <Lock className="w-3.5 h-3.5" />
+                Desativar modo privado
+              </>
+            ) : (
+              <>
+                <UserCheck className="w-3.5 h-3.5" />
+                Ativar modo privado
+              </>
+            )}
+          </button>
+        </div>
+
+        <div className="p-6 space-y-6">
+          {/* Auto-clear conversation toggle */}
+          <div className="flex flex-wrap items-center justify-between gap-4 pb-5 border-b border-slate-200">
+            <label className="flex items-start gap-2.5 text-sm text-slate-800 cursor-pointer">
+              <input
+                type="checkbox"
+                disabled={privateBusy}
+                checked={config.privateAutoClearEnabled ?? true}
+                onChange={(e) => handleToggleAutoClear(e.target.checked)}
+                className="mt-0.5 w-4 h-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-600"
+              />
+              <span>
+                <span className="font-medium block">
+                  Apagar conversa automaticamente após entregar a figurinha no privado
+                </span>
+                <span className="text-xs text-slate-500 block mt-0.5">
+                  Limpa o chat no WhatsApp/celular logo após cada resposta para não acumular mídia nem memória.
+                </span>
+              </span>
+            </label>
+
+            <div className="text-xs font-mono tabular-nums text-slate-600 shrink-0">
+              {privateUsers.length} usuário(s) salvo(s) · {privateCodes.length} código(s)
+            </div>
+          </div>
+
+          {/* Access Code Generator */}
+          <div className="space-y-4">
+            <div className="flex flex-wrap items-end justify-between gap-4">
+              <div>
+                <h3 className="text-sm font-semibold text-slate-900 flex items-center gap-2">
+                  <KeyRound className="w-4 h-4 text-emerald-700" />
+                  Gerar Código de Convite com Limite de Pessoas
+                </h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Escolha quantas pessoas podem cadastrar o número com este código (ex: 50 pessoas).
+                </p>
+              </div>
+
+              <form onSubmit={handleCreateCode} className="flex flex-wrap items-end gap-2">
+                <div>
+                  <label className="block text-[11px] font-medium text-slate-600 mb-1" htmlFor="code-limit">
+                    Máx. de pessoas
+                  </label>
+                  <input
+                    id="code-limit"
+                    type="number"
+                    min={1}
+                    max={5000}
+                    value={codeMaxUsers}
+                    onChange={(e) => setCodeMaxUsers(e.target.value)}
+                    className="w-28 px-3 py-1.5 text-xs font-mono tabular-nums bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-emerald-600"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-medium text-slate-600 mb-1" htmlFor="custom-code">
+                    Código próprio (opcional)
+                  </label>
+                  <input
+                    id="custom-code"
+                    type="text"
+                    value={customCodeInput}
+                    onChange={(e) => setCustomCodeInput(e.target.value.toUpperCase())}
+                    placeholder="Ex: VIP-50"
+                    className="w-36 px-3 py-1.5 text-xs font-mono uppercase bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-emerald-600"
+                  />
+                </div>
+                <button
+                  type="submit"
+                  disabled={privateBusy}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white text-xs font-medium rounded-lg transition-colors whitespace-nowrap shrink-0"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  Gerar código
+                </button>
+              </form>
+            </div>
+
+            {privateCodes.length === 0 ? (
+              <div className="p-4 rounded-lg bg-slate-50 border border-slate-200 text-xs text-slate-500 text-center">
+                Nenhum código gerado ainda. Defina o limite de pessoas acima e clique em <strong>Gerar código</strong>.
+              </div>
+            ) : (
+              <div className="border border-slate-200 rounded-lg overflow-x-auto">
+                <table className="w-full text-left border-collapse">
+                  <thead>
+                    <tr className="border-b border-slate-200 bg-slate-50/70 text-xs font-medium text-slate-500">
+                      <th className="py-2 px-4">Código</th>
+                      <th className="py-2 px-4 text-right">Cadastros</th>
+                      <th className="py-2 px-4">Status</th>
+                      <th className="py-2 px-4">Ação</th>
+                      <th className="py-2 px-4 text-right">Excluir</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-200 text-sm">
+                    {privateCodes.map((entry) => {
+                      const exhausted = entry.usedCount >= entry.maxUsers;
+                      return (
+                        <tr key={entry.code} className="hover:bg-slate-50/60">
+                          <td className="py-2.5 px-4">
+                            <div className="inline-flex items-center gap-2">
+                              <code className="font-mono font-semibold text-slate-900">
+                                {entry.code}
+                              </code>
+                              <button
+                                type="button"
+                                onClick={() => handleCopyCode(entry.code)}
+                                className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] text-slate-600 hover:text-slate-900 bg-slate-100 hover:bg-slate-200 rounded whitespace-nowrap"
+                              >
+                                {copiedCode === entry.code ? (
+                                  <Check className="w-3 h-3 text-emerald-600" />
+                                ) : (
+                                  <Copy className="w-3 h-3" />
+                                )}
+                                {copiedCode === entry.code ? 'Copiado' : 'Copiar'}
+                              </button>
+                            </div>
+                          </td>
+                          <td className="py-2.5 px-4 text-right font-mono tabular-nums text-xs text-slate-700">
+                            {entry.usedCount} / {entry.maxUsers}
+                          </td>
+                          <td className="py-2.5 px-4 text-xs font-medium">
+                            <span
+                              className={
+                                exhausted
+                                  ? 'text-amber-700'
+                                  : entry.active
+                                    ? 'text-emerald-700'
+                                    : 'text-slate-500'
+                              }
+                            >
+                              {exhausted ? 'Esgotado' : entry.active ? 'Ativo' : 'Pausado'}
+                            </span>
+                          </td>
+                          <td className="py-2.5 px-4">
+                            <button
+                              type="button"
+                              onClick={() => handleToggleCodeActive(entry.code, !entry.active)}
+                              className={`px-2.5 py-1 text-xs font-medium rounded-md border whitespace-nowrap ${
+                                entry.active
+                                  ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                                  : 'bg-slate-100 border-slate-200 text-slate-600'
+                              }`}
+                            >
+                              {entry.active ? 'Ativo' : 'Pausado'}
+                            </button>
+                          </td>
+                          <td className="py-2.5 px-4 text-right">
+                            <button
+                              type="button"
+                              aria-label={`Remover código ${entry.code}`}
+                              onClick={() => handleDeleteCode(entry.code)}
+                              className="p-1.5 text-slate-400 hover:text-red-600 transition-colors"
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </button>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+
+          {/* Persistent Registered Private Users Table */}
+          <div className="pt-5 border-t border-slate-200 space-y-4">
+            <div className="flex flex-wrap items-end justify-between gap-4">
+              <div>
+                <h3 className="text-sm font-semibold text-slate-900">
+                  Números Cadastrados no Privado (Persistentes)
+                </h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Quem enviar um código no privado aparece aqui automaticamente e permanece salvo mesmo após reiniciar o servidor.
+                </p>
+              </div>
+
+              <form onSubmit={handleAddManualUser} className="flex flex-wrap items-center gap-2">
+                <input
+                  type="text"
+                  value={manualNameInput}
+                  onChange={(e) => setManualNameInput(e.target.value)}
+                  placeholder="Nome (opcional)"
+                  className="w-36 px-3 py-1.5 text-xs bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-emerald-600"
+                />
+                <input
+                  type="tel"
+                  value={manualPhoneInput}
+                  onChange={(e) => setManualPhoneInput(e.target.value)}
+                  placeholder="Número (5511999998888)"
+                  className="w-44 px-3 py-1.5 text-xs font-mono bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-emerald-600"
+                />
+                <button
+                  type="submit"
+                  disabled={privateBusy || manualPhoneInput.replace(/\D/g, '').length < 8}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-slate-900 hover:bg-slate-800 disabled:opacity-50 text-white text-xs font-medium rounded-lg whitespace-nowrap shrink-0"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  Liberar número
+                </button>
+              </form>
+            </div>
+
+            {privateUsers.length === 0 ? (
+              <div className="p-4 rounded-lg bg-slate-50 border border-slate-200 text-xs text-slate-500 text-center">
+                Nenhum número cadastrado no privado ainda. Compartilhe um código gerado acima ou libere um número manualmente.
+              </div>
+            ) : (
+              <div className="border border-slate-200 rounded-lg overflow-x-auto max-h-80 overflow-y-auto">
+                <table className="w-full text-left border-collapse">
+                  <thead>
+                    <tr className="border-b border-slate-200 bg-slate-50/70 text-xs font-medium text-slate-500">
+                      <th className="py-2 px-4">Pessoa / Número</th>
+                      <th className="py-2 px-4">Código</th>
+                      <th className="py-2 px-4 text-right">Figurinhas</th>
+                      <th className="py-2 px-4">Acesso</th>
+                      <th className="py-2 px-4 text-right">Remover</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-200 text-sm">
+                    {privateUsers.map((usr) => (
+                      <tr key={usr.jid} className="hover:bg-slate-50/60">
+                        <td className="py-2.5 px-4">
+                          <div className="font-medium text-slate-900">{usr.name}</div>
+                          <div className="text-xs font-mono text-slate-500">
+                            {usr.phone ? `+${usr.phone}` : usr.jid}
+                          </div>
+                        </td>
+                        <td className="py-2.5 px-4 font-mono text-xs text-slate-700">
+                          {usr.codeUsed}
+                        </td>
+                        <td className="py-2.5 px-4 text-right font-mono tabular-nums text-xs text-slate-700">
+                          {usr.totalStickers}
+                        </td>
+                        <td className="py-2.5 px-4">
+                          <button
+                            type="button"
+                            onClick={() => handleToggleUserEnabled(usr.jid, !usr.enabled)}
+                            className={`px-2.5 py-1 text-xs font-medium rounded-md border whitespace-nowrap ${
+                              usr.enabled
+                                ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                                : 'bg-slate-100 border-slate-200 text-slate-600'
+                            }`}
+                          >
+                            {usr.enabled ? 'Liberado' : 'Bloqueado'}
+                          </button>
+                        </td>
+                        <td className="py-2.5 px-4 text-right">
+                          <button
+                            type="button"
+                            aria-label={`Remover ${usr.name}`}
+                            onClick={() => handleDeleteUser(usr.jid)}
+                            className="p-1.5 text-slate-400 hover:text-red-600 transition-colors"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        </div>
+      </section>
+
+      {/* Group-Only Rule Bar */}
+      <div className="bg-white border border-slate-200 rounded-xl p-5 flex flex-wrap items-center justify-between gap-4">
+        <div className="flex items-center gap-3">
+          <div className="w-10 h-10 rounded-lg bg-emerald-50 border border-emerald-200 flex items-center justify-center text-emerald-700 shrink-0">
+            <Users className="w-5 h-5" />
+          </div>
+          <div>
+            <h2 className="text-base font-semibold text-slate-900">
+              Grupos e Sincronização (Sem Verificação Pesada)
+            </h2>
+            <p className="text-xs text-slate-600 mt-0.5">
+              Nos grupos ativos, qualquer participante executa os comandos instantaneamente sem consulta pesada de membros.
+            </p>
+          </div>
+        </div>
+
+        <button
+          type="button"
+          disabled={bot.connectionState !== 'connected' || syncing}
+          onClick={handleSync}
+          className="inline-flex items-center gap-2 px-4 py-2 bg-slate-900 hover:bg-slate-800 disabled:opacity-50 text-white text-xs font-medium rounded-lg transition-colors whitespace-nowrap shrink-0"
+        >
+          <RefreshCw className={`w-3.5 h-3.5 ${syncing ? 'animate-spin' : ''}`} />
+          Sincronizar grupos do WhatsApp
+        </button>
+      </div>
+
+      {/* Private DM Auto-Delete Protection */}
+      <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-4">
+        <div className="flex items-start gap-3">
+          <div className="w-9 h-9 rounded-lg bg-slate-100 border border-slate-200 flex items-center justify-center text-slate-700 shrink-0">
+            <ShieldAlert className="w-4 h-4" />
+          </div>
+          <div>
+            <h3 className="text-base font-semibold text-slate-900">
+              Limpeza de Mensagens Não Autorizadas no Privado e ADMs
+            </h3>
+            <p className="text-xs text-slate-500 mt-0.5">
+              Apaga mensagens de quem não é ADM nem possui código cadastrado no privado, mantendo o WhatsApp limpo.
+            </p>
+          </div>
+        </div>
+
+        <label className="flex items-center gap-2 text-sm text-slate-700 cursor-pointer">
+          <input
+            type="checkbox"
+            checked={deleteNonAdminPv}
+            onChange={(e) => setDeleteNonAdminPv(e.target.checked)}
+            className="w-4 h-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-600"
+          />
+          Apagar automaticamente mensagens privadas de quem não é ADM nem cadastrado
+        </label>
+
+        <div>
+          <label className="block text-xs font-medium text-slate-700 mb-1.5" htmlFor="adm-nums">
+            Números de ADM liberados no privado (DDI+DDD+Número, separados por vírgula)
+          </label>
+          <input
+            id="adm-nums"
+            type="text"
+            value={adminNumbersText}
+            onChange={(e) => setAdminNumbersText(e.target.value)}
+            placeholder="5511999998888, 5521988887777"
+            className="w-full px-3.5 py-2 text-sm font-mono bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-emerald-600"
+          />
+        </div>
+      </div>
+
+      {/* Groups Table */}
+      <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+        <div className="px-6 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-4">
+          <div>
+            <h3 className="text-base font-semibold text-slate-900">Grupos Cadastrados</h3>
+            <p className="text-xs text-slate-500">
+              Controle onde o bot responde e envia mensagens de boas-vindas
+            </p>
+          </div>
+
+          <form onSubmit={handleAddGroup} className="flex flex-wrap items-center gap-2">
+            <input
+              type="text"
+              value={newName}
+              onChange={(e) => setNewName(e.target.value)}
+              placeholder="Nome do grupo"
+              className="px-3 py-1.5 text-xs bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-emerald-600"
+            />
+            <input
+              type="text"
+              value={newJid}
+              onChange={(e) => setNewJid(e.target.value)}
+              placeholder="ID do grupo (120363...@g.us)"
+              className="px-3 py-1.5 text-xs font-mono bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-emerald-600"
+            />
+            <button
+              type="submit"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-medium rounded-lg whitespace-nowrap shrink-0"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              Cadastrar grupo
+            </button>
+          </form>
+        </div>
+
+        {config.groups.length === 0 ? (
+          <div className="p-8 text-center text-sm text-slate-500">
+            Nenhum grupo cadastrado ainda. Conecte o WhatsApp ou envie <code className="bg-slate-100 px-1.5 py-0.5 rounded">{config.prefix}{config.commands.activate[0]}</code> dentro do grupo.
+          </div>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse">
+              <thead>
+                <tr className="border-b border-slate-200 bg-slate-50/70 text-xs font-medium text-slate-500">
+                  <th className="py-2.5 px-6">Grupo</th>
+                  <th className="py-2.5 px-4">JID</th>
+                  <th className="py-2.5 px-4 text-right">Figurinhas</th>
+                  <th className="py-2.5 px-4">Bot Ativo</th>
+                  <th className="py-2.5 px-4">Boas-vindas</th>
+                  <th className="py-2.5 px-6 text-right">Remover</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-200 text-sm">
+                {config.groups.map((grp) => (
+                  <tr key={grp.jid} className="hover:bg-slate-50/60">
+                    <td className="py-2.5 px-6 font-medium text-slate-900">{grp.name}</td>
+                    <td className="py-2.5 px-4 text-xs font-mono text-slate-500">{grp.jid}</td>
+                    <td className="py-2.5 px-4 text-right font-mono tabular-nums text-slate-700">
+                      {grp.totalStickers}
+                    </td>
+                    <td className="py-2.5 px-4">
+                      <button
+                        type="button"
+                        onClick={() => handleToggleGroup(grp.jid, 'enabled', !grp.enabled)}
+                        className={`px-2.5 py-1 text-xs font-medium rounded-md border whitespace-nowrap ${
+                          grp.enabled
+                            ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                            : 'bg-slate-100 border-slate-200 text-slate-600'
+                        }`}
+                      >
+                        {grp.enabled ? 'Ativo' : 'Pausado'}
+                      </button>
+                    </td>
+                    <td className="py-2.5 px-4">
+                      <button
+                        type="button"
+                        onClick={() => handleToggleGroup(grp.jid, 'welcomeEnabled', !grp.welcomeEnabled)}
+                        className={`px-2.5 py-1 text-xs font-medium rounded-md border whitespace-nowrap ${
+                          grp.welcomeEnabled
+                            ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                            : 'bg-slate-100 border-slate-200 text-slate-600'
+                        }`}
+                      >
+                        {grp.welcomeEnabled ? 'Ligado' : 'Desligado'}
+                      </button>
+                    </td>
+                    <td className="py-2.5 px-6 text-right">
+                      <button
+                        type="button"
+                        aria-label={`Remover ${grp.name}`}
+                        onClick={() => handleDeleteGroup(grp.jid)}
+                        className="p-1.5 text-slate-400 hover:text-red-600 transition-colors"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+
+      {/* Welcome Message Editor + Live Preview */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">
+        <div className="lg:col-span-7 bg-white border border-slate-200 rounded-xl p-6 space-y-4">
+          <div>
+            <h3 className="text-base font-semibold text-slate-900">
+              Mensagem de Boas-Vindas em Conjunto
+            </h3>
+            <p className="text-xs text-slate-500">
+              Se você aceitar 5 ou 10 pessoas de uma vez no grupo privado, o bot junta todos os @ em uma única mensagem
+            </p>
+          </div>
+
+          <div className="flex flex-wrap gap-4 pt-1">
+            <label className="inline-flex items-center gap-2 text-sm text-slate-700 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={welcomeEnabled}
+                onChange={(e) => setWelcomeEnabled(e.target.checked)}
+                className="w-4 h-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-600"
+              />
+              Ativar boas-vindas nos grupos
+            </label>
+
+            <label className="inline-flex items-center gap-2 text-sm text-slate-700 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={autoRegister}
+                onChange={(e) => setAutoRegister(e.target.checked)}
+                className="w-4 h-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-600"
+              />
+              Auto-ativar em qualquer grupo novo (desmarque para focar só nos grupos ativos acima)
+            </label>
+          </div>
+
+          <div>
+            <div className="flex items-center justify-between mb-1.5">
+              <label className="text-xs font-medium text-slate-700" htmlFor="welcome-msg">
+                Texto da mensagem
+              </label>
+              <div className="flex items-center gap-1.5">
+                {['{nome}', '{grupo}', '{comandos}'].map((tag) => (
+                  <button
+                    key={tag}
+                    type="button"
+                    onClick={() => insertPlaceholder(tag)}
+                    className="px-2 py-0.5 text-xs font-mono bg-slate-100 hover:bg-slate-200 text-slate-700 rounded whitespace-nowrap"
+                  >
+                    + {tag}
+                  </button>
+                ))}
+              </div>
+            </div>
+            <textarea
+              id="welcome-msg"
+              rows={6}
+              value={welcomeText}
+              onChange={(e) => setWelcomeText(e.target.value)}
+              className="w-full p-3 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-600/20 focus:border-emerald-600"
+            />
+          </div>
+
+          <button
+            type="button"
+            disabled={saving}
+            onClick={handleSaveSettings}
+            className="inline-flex items-center gap-2 px-4 py-2 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white text-sm font-medium rounded-lg transition-colors whitespace-nowrap"
+          >
+            <Save className="w-4 h-4" />
+            {saving ? 'Salvando...' : 'Salvar configurações de grupo e privado'}
+          </button>
+        </div>
+
+        <div className="lg:col-span-5 bg-[#EFEAE2] border border-slate-200 rounded-xl p-6 flex flex-col justify-between">
+          <div>
+            <p className="text-xs font-medium text-slate-600 mb-3">
+              Prévia no grupo do WhatsApp
+            </p>
+            <div className="bg-white rounded-xl rounded-tl-none p-4 shadow-sm border border-black/5 max-w-md">
+              <p className="text-xs font-semibold text-emerald-700 mb-1">
+                {config.botName}
+              </p>
+              <p className="text-sm text-slate-800 whitespace-pre-wrap leading-relaxed">
+                {previewWelcome}
+              </p>
+              <p className="text-[11px] text-slate-400 text-right mt-2 font-mono">
+                18:42
+              </p>
+            </div>
+          </div>
+          <p className="text-xs text-slate-500 mt-4">
+            Menções com <code className="bg-white/80 px-1 rounded">{'{nome}'}</code> agrupam automaticamente todos os novos membros aceitos juntos em uma única frase.
+          </p>
+        </div>
+      </div>
+    </div>
+  );
+}
