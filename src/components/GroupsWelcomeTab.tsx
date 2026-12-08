@@ -42,7 +42,6 @@ export function GroupsWelcomeTab({ data, onStateUpdate }: GroupsWelcomeTabProps)
   const [newName, setNewName] = useState('');
   const [welcomeEnabled, setWelcomeEnabled] = useState(config.welcomeEnabled);
   const [autoRegister, setAutoRegister] = useState(config.autoRegisterGroups);
-  const [deleteNonAdminPv, setDeleteNonAdminPv] = useState(config.deleteNonAdminPrivateMsgs ?? true);
   const [adminNumbersText, setAdminNumbersText] = useState((config.adminNumbers || []).join(', '));
   const [welcomeText, setWelcomeText] = useState(config.welcomeMessage);
   const [saving, setSaving] = useState(false);
@@ -283,7 +282,7 @@ export function GroupsWelcomeTab({ data, onStateUpdate }: GroupsWelcomeTabProps)
       const next = await updateBotConfig({
         welcomeEnabled,
         autoRegisterGroups: autoRegister,
-        deleteNonAdminPrivateMsgs: deleteNonAdminPv,
+        deleteNonAdminPrivateMsgs: false,
         adminNumbers,
         welcomeMessage: welcomeText,
       });
@@ -849,7 +848,7 @@ export function GroupsWelcomeTab({ data, onStateUpdate }: GroupsWelcomeTabProps)
         </button>
       </div>
 
-      {/* Private DM Auto-Delete Protection */}
+      {/* Private Admin Numbers */}
       <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-4">
         <div className="flex items-start gap-3">
           <div className="w-9 h-9 rounded-lg bg-slate-100 border border-slate-200 flex items-center justify-center text-slate-700 shrink-0">
@@ -857,23 +856,13 @@ export function GroupsWelcomeTab({ data, onStateUpdate }: GroupsWelcomeTabProps)
           </div>
           <div>
             <h3 className="text-base font-semibold text-slate-900">
-              Limpeza de Mensagens Não Autorizadas no Privado e ADMs
+              Números de ADM no Privado
             </h3>
             <p className="text-xs text-slate-500 mt-0.5">
-              Apaga mensagens de quem não é ADM nem possui código cadastrado no privado, mantendo o WhatsApp limpo.
+              Números listados aqui podem usar o bot no privado sem precisar de código. Conversas comuns (como &quot;oi&quot; ou &quot;bom dia&quot;) nunca são apagadas; a limpeza automática só roda após entregar um pedido de figurinha quando ativada acima.
             </p>
           </div>
         </div>
-
-        <label className="flex items-center gap-2 text-sm text-slate-700 cursor-pointer">
-          <input
-            type="checkbox"
-            checked={deleteNonAdminPv}
-            onChange={(e) => setDeleteNonAdminPv(e.target.checked)}
-            className="w-4 h-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-600"
-          />
-          Apagar automaticamente mensagens privadas de quem não é ADM nem cadastrado
-        </label>
 
         <div>
           <label className="block text-xs font-medium text-slate-700 mb-1.5" htmlFor="adm-nums">

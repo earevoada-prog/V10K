@@ -653,16 +653,13 @@ class WhatsAppBotManager extends EventEmitter {
 
     const noticeText = `Proteção anti-ban: ${reason}. Aguarde cerca de ${waitSec}s antes de pedir novamente para proteger o número.`;
     this.withGroupSendLock(jid, async () => {
-      const sent = await sock
+      await sock
         .sendMessage(
           jid,
           { text: noticeText },
           isPrivate ? { quoted: msg } : { quoted: msg, useCachedGroupMetadata: true }
         )
         .catch(() => undefined);
-      if (isPrivate && configStore.get().privateAutoClearEnabled) {
-        this.schedulePrivateChatClear(sock, jid, sent || msg);
-      }
     }).catch(() => {});
   }
 
@@ -1976,10 +1973,6 @@ class WhatsAppBotManager extends EventEmitter {
     );
 
     if (!cfg.privateModeEnabled) {
-      if (!cfg.deleteNonAdminPrivateMsgs || isAdmin) return;
-
-      // Queue paced deletion of non-admin private conversation so inbox stays clean without triggering chatModify floods
-      this.schedulePrivateChatClear(sock, jid, msg, undefined, 1200, true);
       return;
     }
 
@@ -2022,52 +2015,42 @@ class WhatsAppBotManager extends EventEmitter {
         ]
           .filter(Boolean)
           .join('\n');
-        const sentWelcome = await this.withGroupSendLock(jid, () =>
+        await this.withGroupSendLock(jid, () =>
           sock.sendMessage(jid, { text: welcomeDm }, { quoted: msg })
         ).catch(() => undefined);
-        if (cfg.privateAutoClearEnabled) {
-          this.schedulePrivateChatClear(sock, jid, sentWelcome || msg);
-        }
         return;
       }
 
       if (redemption.status === 'exhausted') {
-        const sent = await this.withGroupSendLock(jid, () =>
+        await this.withGroupSendLock(jid, () =>
           sock.sendMessage(
             jid,
             { text: 'Esse código de acesso já atingiu o limite máximo de pessoas cadastradas.' },
             { quoted: msg }
           )
         ).catch(() => undefined);
-        if (cfg.privateAutoClearEnabled || cfg.deleteNonAdminPrivateMsgs) {
-          this.schedulePrivateChatClear(sock, jid, sent || msg);
-        }
         return;
       }
 
       if (redemption.status === 'inactive') {
-        const sent = await this.withGroupSendLock(jid, () =>
+        await this.withGroupSendLock(jid, () =>
           sock.sendMessage(
             jid,
             { text: 'Esse código de acesso está pausado no momento.' },
             { quoted: msg }
           )
         ).catch(() => undefined);
-        if (cfg.privateAutoClearEnabled || cfg.deleteNonAdminPrivateMsgs) {
-          this.schedulePrivateChatClear(sock, jid, sent || msg);
-        }
         return;
       }
 
       const now = Date.now();
       const lastUnknownReply = this.unknownPrivateReplyCooldowns.get(jid) || 0;
-      let sentPrompt: WAMessage | undefined;
       if (now - lastUnknownReply > 60000) {
         this.unknownPrivateReplyCooldowns.set(jid, now);
         if (this.unknownPrivateReplyCooldowns.size > 500) {
           this.unknownPrivateReplyCooldowns.clear();
         }
-        sentPrompt = await this.withGroupSendLock(jid, () =>
+        await this.withGroupSendLock(jid, () =>
           sock.sendMessage(
             jid,
             { text: 'Atendimento privado restrito. Envie o código de acesso válido para cadastrar seu número.' },
@@ -2075,16 +2058,10 @@ class WhatsAppBotManager extends EventEmitter {
           )
         ).catch(() => undefined);
       }
-      if (cfg.deleteNonAdminPrivateMsgs || cfg.privateAutoClearEnabled) {
-        this.schedulePrivateChatClear(sock, jid, sentPrompt || msg);
-      }
       return;
     }
 
     if (!isAdmin && privateUser && !privateUser.enabled) {
-      if (cfg.deleteNonAdminPrivateMsgs || cfg.privateAutoClearEnabled) {
-        this.schedulePrivateChatClear(sock, jid, msg);
-      }
       return;
     }
 
@@ -2116,12 +2093,9 @@ class WhatsAppBotManager extends EventEmitter {
         '',
         'Links aceitos: *Instagram*, *TikTok* e *X (Twitter)*.',
       ].join('\n');
-      const sentMenu = await this.withGroupSendLock(jid, () =>
+      await this.withGroupSendLock(jid, () =>
         sock.sendMessage(jid, { text: menuText }, { quoted: msg })
       ).catch(() => undefined);
-      if (cfg.privateAutoClearEnabled) {
-        this.schedulePrivateChatClear(sock, jid, sentMenu || msg);
-      }
       return;
     }
 
@@ -2130,7 +2104,7 @@ class WhatsAppBotManager extends EventEmitter {
     const mediaMsg = mediaMsgEarly;
 
     if ((isAudioCmd || isStickerCmd) && !socialUrl && !mediaMsg) {
-      const sentHint = await this.withGroupSendLock(jid, () =>
+      await this.withGroupSendLock(jid, () =>
         sock.sendMessage(
           jid,
           {
@@ -2139,9 +2113,6 @@ class WhatsAppBotManager extends EventEmitter {
           { quoted: msg }
         )
       ).catch(() => undefined);
-      if (cfg.privateAutoClearEnabled) {
-        this.schedulePrivateChatClear(sock, jid, sentHint || msg);
-      }
       return;
     }
 
@@ -2153,7 +2124,7 @@ class WhatsAppBotManager extends EventEmitter {
           .map((t) => t.trim().toUpperCase().replace(/[^A-Z0-9-]/g, ''));
         const sentCode = cfg.privateAccessCodes.some((c) => cleanTokens.includes(c.code));
         if (sentCode) {
-          const sentAlready = await this.withGroupSendLock(jid, () =>
+          await this.withGroupSendLock(jid, () =>
             sock.sendMessage(
               jid,
               {
@@ -2162,14 +2133,8 @@ class WhatsAppBotManager extends EventEmitter {
               { quoted: msg }
             )
           ).catch(() => undefined);
-          if (cfg.privateAutoClearEnabled) {
-            this.schedulePrivateChatClear(sock, jid, sentAlready || msg);
-          }
           return;
         }
-      }
-      if (!isAdmin && cfg.privateAutoClearEnabled && rawText) {
-        this.schedulePrivateChatClear(sock, jid, msg);
       }
       return;
     }
@@ -2180,33 +2145,27 @@ class WhatsAppBotManager extends EventEmitter {
     const now = Date.now();
     if (cooldownMs > 0 && now - lastUsed < cooldownMs) {
       const waitSec = Math.ceil((cooldownMs - (now - lastUsed)) / 1000);
-      const sentWait = await this.withGroupSendLock(jid, () =>
+      await this.withGroupSendLock(jid, () =>
         sock.sendMessage(
           jid,
           { text: `Aguarde ${waitSec}s antes de pedir outra figurinha.` },
           { quoted: msg }
         )
       ).catch(() => undefined);
-      if (cfg.privateAutoClearEnabled) {
-        this.schedulePrivateChatClear(sock, jid, sentWait || msg);
-      }
       return;
     }
 
     const maxQueue = cfg.optimization.maxQueueSize || 15;
     if (this.requestQueue.length >= maxQueue) {
-      const sentFull = await this.withGroupSendLock(jid, async () => {
+      await this.withGroupSendLock(jid, async () => {
         await sock.sendMessage(jid, { react: { text: '❌', key: msg.key } }).catch(() => {});
-        return await sock.sendMessage(
+        await sock.sendMessage(
           jid,
           { text: `Já existem ${maxQueue} pedidos na fila agora. Aguarde um pouco e tente novamente.` },
           { quoted: msg }
         );
       }).catch(() => undefined);
       this.addLog('warn', `Fila cheia (${maxQueue} pedidos). Pedido privado recusado.`, 'Privado');
-      if (cfg.privateAutoClearEnabled) {
-        this.schedulePrivateChatClear(sock, jid, sentFull || msg);
-      }
       return;
     }
 
@@ -2491,7 +2450,7 @@ class WhatsAppBotManager extends EventEmitter {
                 nextJob.isPrivate ? undefined : { useCachedGroupMetadata: true }
               )
               .catch(() => {});
-            const sentErr = await nextJob.sock
+            await nextJob.sock
               .sendMessage(
                 nextJob.groupJid,
                 { text: `Não foi possível concluir o pedido: ${reason}` },
@@ -2500,9 +2459,6 @@ class WhatsAppBotManager extends EventEmitter {
                   : { quoted: nextJob.msg, useCachedGroupMetadata: true }
               )
               .catch(() => undefined);
-            if (nextJob.isPrivate && configStore.get().privateAutoClearEnabled) {
-              this.schedulePrivateChatClear(nextJob.sock, nextJob.groupJid, sentErr || nextJob.msg, nextJob.id);
-            }
           }).catch(() => {});
         })
         .finally(() => {
@@ -2638,7 +2594,7 @@ class WhatsAppBotManager extends EventEmitter {
       if (err instanceof Error && err.stack) {
         console.error(`[whatsappBot] Falha no job (${job.command}):`, err.stack);
       }
-      const sentErrMsg = await this.withGroupSendLock(job.groupJid, async () => {
+      await this.withGroupSendLock(job.groupJid, async () => {
         await job.sock
           .sendMessage(
             job.groupJid,
@@ -2646,7 +2602,7 @@ class WhatsAppBotManager extends EventEmitter {
             job.isPrivate ? undefined : { useCachedGroupMetadata: true }
           )
           .catch(() => {});
-        return await job.sock
+        await job.sock
           .sendMessage(
             job.groupJid,
             { text: `Não foi possível baixar ou criar essa figurinha: ${reason}` },
@@ -2656,9 +2612,6 @@ class WhatsAppBotManager extends EventEmitter {
           )
           .catch(() => undefined);
       }).catch(() => undefined);
-      if (job.isPrivate && configStore.get().privateAutoClearEnabled) {
-        this.schedulePrivateChatClear(job.sock, job.groupJid, sentErrMsg || job.msg, job.id);
-      }
       this.addLog('error', `Falha para ${job.requesterName} (${job.command}): ${reason}`, job.groupName);
     } finally {
       if (tempInputPath && fs.existsSync(tempInputPath)) {

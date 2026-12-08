@@ -71,7 +71,7 @@ const INITIAL_DASHBOARD_STATE: DashboardState = {
     defaultFraming: 'cover',
     groupOnly: true,
     autoRegisterGroups: true,
-    deleteNonAdminPrivateMsgs: true,
+    deleteNonAdminPrivateMsgs: false,
     privateModeEnabled: false,
     privateAutoClearEnabled: true,
     privateAccessCodes: [],
