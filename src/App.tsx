@@ -106,6 +106,7 @@ const INITIAL_DASHBOARD_STATE: DashboardState = {
       globalMaxClearsPerMinute: 6,
     },
     groups: [],
+    channels: [],
     stats: {
       totalStickers: 0,
       totalAudioStickers: 0,

@@ -7,9 +7,10 @@ import {
   Lock,
   MessageSquareLock,
   Plus,
+  Radio,
   RefreshCw,
   Save,
-  Share2,
+  Send,
   ShieldAlert,
   Trash2,
   UserCheck,
@@ -22,8 +23,9 @@ import {
   deleteGroup,
   deletePrivateCode,
   deletePrivateUser,
-  selectCommunityTarget,
+  selectChannelTarget,
   syncWhatsAppGroups,
+  testChannelSend,
   updateBotConfig,
   updateGroup,
   updatePrivateCode,
@@ -69,9 +71,9 @@ export function GroupsWelcomeTab({ data, onStateUpdate }: GroupsWelcomeTabProps)
       setFeedback(
         nextState
           ? config.communityTargetJid
-            ? `Envio automático na comunidade ativado para "${config.communityTargetName || config.communityTargetJid}".`
-            : 'Envio na comunidade ativado! Agora selecione sua comunidade ou cole o link dela abaixo.'
-          : 'Envio automático na comunidade desativado.'
+            ? `Envio automático no canal ativado para "${config.communityTargetName || config.communityTargetJid}".`
+            : 'Envio no canal ativado! Agora cole o link do seu canal ou selecione um canal salvo abaixo.'
+          : 'Envio automático no canal desativado.'
       );
     } catch (err) {
       setErrorMsg((err as Error).message);
@@ -85,12 +87,12 @@ export function GroupsWelcomeTab({ data, onStateUpdate }: GroupsWelcomeTabProps)
     setErrorMsg(null);
     setFeedback(null);
     try {
-      const next = await selectCommunityTarget(jid);
+      const next = await selectChannelTarget(jid);
       onStateUpdate(next);
       setFeedback(
         next.config.communityTargetJid
-          ? `Comunidade de destino definida: "${next.config.communityTargetName || next.config.communityTargetJid}".`
-          : 'Destino da comunidade removido.'
+          ? `Canal de destino definido: "${next.config.communityTargetName || next.config.communityTargetJid}".`
+          : 'Destino do canal removido.'
       );
     } catch (err) {
       setErrorMsg((err as Error).message);
@@ -106,11 +108,28 @@ export function GroupsWelcomeTab({ data, onStateUpdate }: GroupsWelcomeTabProps)
     setErrorMsg(null);
     setFeedback(null);
     try {
-      const next = await selectCommunityTarget(communityLinkInput.trim());
+      const next = await selectChannelTarget(communityLinkInput.trim());
       onStateUpdate(next);
       setCommunityLinkInput('');
       setFeedback(
-        `Comunidade configurada com sucesso: "${next.config.communityTargetName || next.config.communityTargetJid}".`
+        `Canal conectado com sucesso: "${next.config.communityTargetName || next.config.communityTargetJid}".`
+      );
+    } catch (err) {
+      setErrorMsg((err as Error).message);
+    } finally {
+      setCommunityBusy(false);
+    }
+  }
+
+  async function handleTestChannelSend() {
+    setCommunityBusy(true);
+    setErrorMsg(null);
+    setFeedback(null);
+    try {
+      const next = await testChannelSend();
+      onStateUpdate(next);
+      setFeedback(
+        `Figurinha de teste enviada com sucesso para "${next.config.communityTargetName || next.config.communityTargetJid}".`
       );
     } catch (err) {
       setErrorMsg((err as Error).message);
@@ -309,6 +328,7 @@ export function GroupsWelcomeTab({ data, onStateUpdate }: GroupsWelcomeTabProps)
 
   const privateCodes = config.privateAccessCodes || [];
   const privateUsers = config.privateUsers || [];
+  const savedChannels = [...(config.channels || [])].sort((a, b) => a.name.localeCompare(b.name));
   const sortedCommunityOptions = [...config.groups].sort((a, b) => {
     const score = (g: typeof a) =>
       g.isCommunityAnnounce ? 0 : g.isCommunity ? 1 : g.linkedParent ? 2 : 3;
@@ -665,7 +685,7 @@ export function GroupsWelcomeTab({ data, onStateUpdate }: GroupsWelcomeTabProps)
         </div>
       </section>
 
-      {/* Auto-Forward All Created Stickers to Community Showcase */}
+      {/* Auto-Forward All Created Stickers to WhatsApp Channel */}
       <section className="bg-white border border-slate-200 rounded-xl overflow-hidden">
         <div
           className={`p-6 border-b border-slate-200 flex flex-wrap items-center justify-between gap-4 ${
@@ -680,12 +700,12 @@ export function GroupsWelcomeTab({ data, onStateUpdate }: GroupsWelcomeTabProps)
                   : 'bg-slate-100 border-slate-200 text-slate-600'
               }`}
             >
-              <Share2 className="w-5 h-5" />
+              <Radio className="w-5 h-5" />
             </div>
             <div>
               <div className="flex flex-wrap items-center gap-2">
                 <h2 className="text-base font-semibold text-slate-900">
-                  Enviar Todas as Figurinhas na Comunidade
+                  Enviar Todas as Figurinhas no Canal
                 </h2>
                 <span
                   className={`text-xs font-semibold ${
@@ -696,7 +716,7 @@ export function GroupsWelcomeTab({ data, onStateUpdate }: GroupsWelcomeTabProps)
                 </span>
               </div>
               <p className="text-xs text-slate-600 mt-1 max-w-2xl">
-                Cada figurinha criada nos grupos ou no privado é enviada automaticamente uma por uma para a comunidade escolhida (mantendo o apagamento automático do privado normalmente).
+                Cada figurinha criada nos grupos ou no privado é enviada automaticamente uma por uma para o seu Canal do WhatsApp (mantendo a limpeza automática do privado normalmente).
               </p>
             </div>
           </div>
@@ -711,8 +731,8 @@ export function GroupsWelcomeTab({ data, onStateUpdate }: GroupsWelcomeTabProps)
                 : 'bg-emerald-600 hover:bg-emerald-700 text-white'
             }`}
           >
-            <Share2 className="w-3.5 h-3.5" />
-            {config.communityForwardEnabled ? 'Desativar envio na comunidade' : 'Ativar envio na comunidade'}
+            <Radio className="w-3.5 h-3.5" />
+            {config.communityForwardEnabled ? 'Desativar envio no canal' : 'Ativar envio no canal'}
           </button>
         </div>
 
@@ -721,7 +741,7 @@ export function GroupsWelcomeTab({ data, onStateUpdate }: GroupsWelcomeTabProps)
             <div className="text-xs text-slate-700">
               {config.communityTargetJid ? (
                 <span>
-                  Destino atual:{' '}
+                  Canal atual:{' '}
                   <strong className="text-slate-900">
                     {config.communityTargetName || config.communityTargetJid}
                   </strong>{' '}
@@ -729,24 +749,35 @@ export function GroupsWelcomeTab({ data, onStateUpdate }: GroupsWelcomeTabProps)
                 </span>
               ) : (
                 <span className="text-slate-500">
-                  Nenhuma comunidade selecionada ainda. Escolha na lista abaixo ou cole o link da comunidade.
+                  Nenhum canal configurado ainda. Cole o link do seu Canal do WhatsApp ao lado ou escolha um canal salvo abaixo.
                 </span>
               )}
             </div>
 
-            <div className="flex items-center gap-3 shrink-0">
+            <div className="flex flex-wrap items-center gap-3 shrink-0">
               <span className="text-xs font-mono tabular-nums text-slate-600">
                 {config.stats?.communityForwardedCount ?? 0} figurinha(s) enviada(s)
               </span>
               {config.communityTargetJid && (
-                <button
-                  type="button"
-                  disabled={communityBusy}
-                  onClick={() => handleSelectCommunityJid('')}
-                  className="text-xs text-red-600 hover:text-red-700 font-medium whitespace-nowrap"
-                >
-                  Limpar destino
-                </button>
+                <>
+                  <button
+                    type="button"
+                    disabled={communityBusy || bot.connectionState !== 'connected'}
+                    onClick={handleTestChannelSend}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-emerald-50 hover:bg-emerald-100 disabled:opacity-50 border border-emerald-200 text-emerald-800 text-xs font-medium rounded-lg whitespace-nowrap"
+                  >
+                    <Send className="w-3 h-3" />
+                    Enviar teste
+                  </button>
+                  <button
+                    type="button"
+                    disabled={communityBusy}
+                    onClick={() => handleSelectCommunityJid('')}
+                    className="text-xs text-red-600 hover:text-red-700 font-medium whitespace-nowrap"
+                  >
+                    Limpar destino
+                  </button>
+                </>
               )}
             </div>
           </div>
@@ -754,7 +785,7 @@ export function GroupsWelcomeTab({ data, onStateUpdate }: GroupsWelcomeTabProps)
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
             <div className="space-y-1.5">
               <label className="block text-xs font-medium text-slate-700" htmlFor="community-select">
-                Selecionar comunidade ou grupo sincronizado do seu WhatsApp
+                Selecionar canal salvo (ou grupo alternativo)
               </label>
               <div className="flex items-center gap-2">
                 <select
@@ -765,35 +796,48 @@ export function GroupsWelcomeTab({ data, onStateUpdate }: GroupsWelcomeTabProps)
                   className="w-full px-3 py-2 text-xs bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-emerald-600"
                 >
                   <option value="">
-                    {sortedCommunityOptions.length === 0
-                      ? 'Conecte o WhatsApp ou sincronize para listar...'
-                      : 'Escolha sua comunidade ou grupo...'}
+                    {savedChannels.length === 0 && sortedCommunityOptions.length === 0
+                      ? 'Cole o link do seu canal ao lado para salvar...'
+                      : 'Escolha o canal de destino...'}
                   </option>
-                  {sortedCommunityOptions.map((g) => (
-                    <option key={g.jid} value={g.jid}>
-                      {formatGroupOptionLabel(g)}
-                    </option>
-                  ))}
+                  {savedChannels.length > 0 && (
+                    <optgroup label="Canais do WhatsApp">
+                      {savedChannels.map((ch) => (
+                        <option key={ch.jid} value={ch.jid}>
+                          Canal · {ch.name}{ch.role ? ` (${ch.role})` : ''}
+                        </option>
+                      ))}
+                    </optgroup>
+                  )}
+                  {sortedCommunityOptions.length > 0 && (
+                    <optgroup label="Grupos e Comunidades sincronizados">
+                      {sortedCommunityOptions.map((g) => (
+                        <option key={g.jid} value={g.jid}>
+                          {formatGroupOptionLabel(g)}
+                        </option>
+                      ))}
+                    </optgroup>
+                  )}
                 </select>
                 <button
                   type="button"
                   disabled={bot.connectionState !== 'connected' || syncing}
                   onClick={handleSync}
-                  title="Sincronizar comunidades e grupos"
+                  title="Atualizar dados dos canais salvos e grupos"
                   className="inline-flex items-center gap-1.5 px-3 py-2 bg-slate-100 hover:bg-slate-200 disabled:opacity-50 text-slate-700 text-xs font-medium rounded-lg whitespace-nowrap shrink-0"
                 >
                   <RefreshCw className={`w-3.5 h-3.5 ${syncing ? 'animate-spin' : ''}`} />
-                  Sincronizar
+                  Atualizar
                 </button>
               </div>
               <p className="text-[11px] text-slate-500">
-                Suas comunidades e subgrupos aparecem automaticamente aqui quando o WhatsApp está conectado.
+                Depois de conectar o link do seu canal uma vez, ele fica salvo nesta lista mesmo após reiniciar.
               </p>
             </div>
 
             <form onSubmit={handleApplyCommunityLink} className="space-y-1.5">
               <label className="block text-xs font-medium text-slate-700" htmlFor="community-link">
-                Ou colar link de convite da comunidade / grupo
+                Colar link ou ID do seu Canal do WhatsApp
               </label>
               <div className="flex items-center gap-2">
                 <input
@@ -801,7 +845,7 @@ export function GroupsWelcomeTab({ data, onStateUpdate }: GroupsWelcomeTabProps)
                   type="text"
                   value={communityLinkInput}
                   onChange={(e) => setCommunityLinkInput(e.target.value)}
-                  placeholder="https://chat.whatsapp.com/... ou 120363...@g.us"
+                  placeholder="https://whatsapp.com/channel/... ou 120363...@newsletter"
                   className="w-full px-3 py-2 text-xs font-mono bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-emerald-600"
                 />
                 <button
@@ -810,11 +854,11 @@ export function GroupsWelcomeTab({ data, onStateUpdate }: GroupsWelcomeTabProps)
                   className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-slate-900 hover:bg-slate-800 disabled:opacity-50 text-white text-xs font-medium rounded-lg whitespace-nowrap shrink-0"
                 >
                   <Link2 className="w-3.5 h-3.5" />
-                  Usar link
+                  Conectar canal
                 </button>
               </div>
               <p className="text-[11px] text-slate-500">
-                Se o link for da comunidade, o bot entra automaticamente (se ainda não estiver) e usa o canal de avisos/subgrupo vinculado.
+                No WhatsApp, abra seu Canal → Dados do canal → Compartilhar / Copiar link e cole aqui. O número conectado no bot precisa ser criador ou administrador do canal.
               </p>
             </form>
           </div>

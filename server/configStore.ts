@@ -16,6 +16,14 @@ export interface GroupConfig {
   announce?: boolean;
 }
 
+export interface ChannelConfig {
+  jid: string;
+  name: string;
+  invite?: string;
+  role?: string;
+  addedAt: string;
+}
+
 export interface CommandConfig {
   audioSticker: string[];
   sticker: string[];
@@ -95,6 +103,7 @@ export interface BotConfig {
   commands: CommandConfig;
   optimization: OptimizationConfig;
   groups: GroupConfig[];
+  channels: ChannelConfig[];
   stats: BotStats;
   customized?: boolean;
 }
@@ -145,6 +154,7 @@ export const DEFAULT_CONFIG: BotConfig = {
     globalMaxClearsPerMinute: 6,
   },
   groups: [],
+  channels: [],
   stats: {
     totalStickers: 0,
     totalAudioStickers: 0,
@@ -234,6 +244,7 @@ export class ConfigStore {
       },
       stats: { ...DEFAULT_CONFIG.stats, ...(parsed.stats || {}) },
       groups: Array.isArray(parsed.groups) ? parsed.groups : [],
+      channels: Array.isArray(parsed.channels) ? parsed.channels : [],
       customized: Boolean(
         parsed.customized ||
           parsed.privateModeEnabled ||
@@ -306,6 +317,7 @@ export class ConfigStore {
         ...(patch.stats || {}),
       },
       groups: Array.isArray(patch.groups) ? patch.groups : this.config.groups,
+      channels: Array.isArray(patch.channels) ? patch.channels : this.config.channels,
       customized: true,
     };
 
@@ -375,6 +387,53 @@ export class ConfigStore {
     const before = this.config.groups.length;
     this.config.groups = this.config.groups.filter((g) => g.jid !== jid);
     if (this.config.groups.length !== before) {
+      this.config.customized = true;
+      this.persist(this.config);
+      return true;
+    }
+    return false;
+  }
+
+  upsertChannel(channel: {
+    jid: string;
+    name: string;
+    invite?: string;
+    role?: string;
+  }): ChannelConfig {
+    const normalizedJid = channel.jid.trim();
+    const list = Array.isArray(this.config.channels) ? this.config.channels : [];
+    const existing = list.find((c) => c.jid === normalizedJid);
+    if (existing) {
+      if (channel.name && channel.name.trim()) existing.name = channel.name.trim();
+      if (channel.invite) existing.invite = channel.invite;
+      if (channel.role) existing.role = channel.role;
+      this.config.customized = true;
+      this.persist(this.config);
+      return existing;
+    }
+
+    const created: ChannelConfig = {
+      jid: normalizedJid,
+      name: channel.name?.trim() || normalizedJid.replace('@newsletter', ''),
+      ...(channel.invite ? { invite: channel.invite } : {}),
+      ...(channel.role ? { role: channel.role } : {}),
+      addedAt: new Date().toISOString(),
+    };
+    this.config.channels = [created, ...list];
+    this.config.customized = true;
+    this.persist(this.config);
+    return created;
+  }
+
+  removeChannel(jid: string): boolean {
+    const list = Array.isArray(this.config.channels) ? this.config.channels : [];
+    const next = list.filter((c) => c.jid !== jid);
+    if (next.length !== list.length) {
+      this.config.channels = next;
+      if (this.config.communityTargetJid === jid) {
+        this.config.communityTargetJid = '';
+        this.config.communityTargetName = '';
+      }
       this.config.customized = true;
       this.persist(this.config);
       return true;

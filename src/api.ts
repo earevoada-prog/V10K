@@ -66,6 +66,25 @@ export async function selectCommunityTarget(target: string) {
   });
 }
 
+export async function selectChannelTarget(target: string) {
+  return apiFetch<DashboardState>('/api/channel/select', {
+    method: 'POST',
+    body: JSON.stringify({ target }),
+  });
+}
+
+export async function testChannelSend() {
+  return apiFetch<DashboardState>('/api/channel/test', {
+    method: 'POST',
+  });
+}
+
+export async function deleteSavedChannel(jid: string) {
+  return apiFetch<DashboardState>(`/api/channels/${encodeURIComponent(jid)}`, {
+    method: 'DELETE',
+  });
+}
+
 export async function updateGroup(
   jid: string,
   patch: { enabled?: boolean; welcomeEnabled?: boolean; name?: string }

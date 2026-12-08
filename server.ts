@@ -174,6 +174,32 @@ async function bootstrap() {
     }
   });
 
+  app.post('/api/channel/select', async (req, res) => {
+    const target = typeof req.body?.target === 'string' ? req.body.target.trim() : '';
+    try {
+      await whatsappBot.resolveAndSelectCommunity(target);
+      res.json(buildStatePayload());
+    } catch (err) {
+      res.status(400).json({ error: (err as Error).message });
+    }
+  });
+
+  app.post('/api/channel/test', async (_req, res) => {
+    try {
+      await whatsappBot.sendTestStickerToChannel();
+      res.json(buildStatePayload());
+    } catch (err) {
+      res.status(400).json({ error: (err as Error).message });
+    }
+  });
+
+  app.delete('/api/channels/:jid', (req, res) => {
+    const jid = decodeURIComponent(req.params.jid);
+    configStore.removeChannel(jid);
+    whatsappBot.emit('update', whatsappBot.getSnapshot());
+    res.json(buildStatePayload());
+  });
+
   app.post('/api/private/codes', (req, res) => {
     const maxUsers = Number(req.body?.maxUsers ?? 50);
     const customCode = typeof req.body?.customCode === 'string' ? req.body.customCode.trim() : undefined;

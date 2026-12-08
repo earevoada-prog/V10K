@@ -674,3 +674,37 @@ export async function buildSticker(opts: StickerBuildOptions): Promise<StickerBu
     signal
   );
 }
+
+export async function buildTestStickerBuffer(packName: string, packAuthor: string): Promise<Buffer> {
+  ensureTmpDir();
+  const outWebpPath = path.join(TMP_DIR, `test-sticker-${crypto.randomUUID()}.webp`);
+  try {
+    await execFileAsync(
+      'ffmpeg',
+      [
+        '-y',
+        '-f',
+        'lavfi',
+        '-i',
+        'color=c=0x10B981:s=512x512:d=1',
+        '-vf',
+        'drawbox=x=36:y=36:w=440:h=440:color=0xFFFFFF@0.9:t=12',
+        '-frames:v',
+        '1',
+        '-c:v',
+        'libwebp',
+        '-quality',
+        '85',
+        outWebpPath,
+      ],
+      { timeout: 10000 }
+    );
+    const rawWebp = fs.readFileSync(outWebpPath);
+    return injectWhatsAppExif(rawWebp, packName, packAuthor);
+  } finally {
+    if (fs.existsSync(outWebpPath)) {
+      fs.unlinkSync(outWebpPath);
+    }
+  }
+}
+

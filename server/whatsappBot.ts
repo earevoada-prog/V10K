@@ -30,7 +30,7 @@ import {
 } from './fastSignalStore.ts';
 import { resolveSafeTempPath } from './security.ts';
 import { downloadSocialMedia, extractFirstSupportedUrl } from './socialDownloader.ts';
-import { buildSticker } from './stickerEngine.ts';
+import { buildSticker, buildTestStickerBuffer } from './stickerEngine.ts';
 
 const DATA_DIR = path.resolve(process.cwd(), 'data');
 const AUTH_DIR = path.join(DATA_DIR, 'auth_info');
@@ -1316,6 +1316,38 @@ class WhatsAppBotManager extends EventEmitter {
         }
       });
 
+      sock.ev.on('chats.upsert', (chats) => {
+        let addedChannel = false;
+        for (const chat of chats) {
+          if (chat.id?.endsWith('@newsletter')) {
+            configStore.upsertChannel({
+              jid: chat.id,
+              name: chat.name || chat.id.replace('@newsletter', ''),
+            });
+            addedChannel = true;
+          }
+        }
+        if (addedChannel) {
+          this.emit('update', this.getSnapshot());
+        }
+      });
+
+      sock.ev.on('chats.update', (updates) => {
+        let updatedChannel = false;
+        for (const upd of updates) {
+          if (upd.id?.endsWith('@newsletter') && upd.name) {
+            configStore.upsertChannel({
+              jid: upd.id,
+              name: upd.name,
+            });
+            updatedChannel = true;
+          }
+        }
+        if (updatedChannel) {
+          this.emit('update', this.getSnapshot());
+        }
+      });
+
       sock.ev.on('group-participants.update', async (ev) => {
         try {
           // Keep cached group participant list fresh in RAM without re-fetching 1k+ members
@@ -1407,11 +1439,52 @@ class WhatsAppBotManager extends EventEmitter {
         });
         this.setCachedGroupMetadata(meta);
       }
-      this.addLog('info', `${Object.keys(groups).length} grupo(s) e comunidade(s) sincronizado(s) com o painel.`);
+
+      const savedChannels = configStore.get().channels || [];
+      for (const ch of savedChannels) {
+        if (!ch.jid.endsWith('@newsletter')) continue;
+        const meta = await this.sock.newsletterMetadata('jid', ch.jid).catch(() => null);
+        if (meta) {
+          const parsed = this.extractChannelMetaFields(meta, ch.jid);
+          configStore.upsertChannel(parsed);
+        }
+      }
+
+      this.addLog('info', `${Object.keys(groups).length} grupo(s) sincronizado(s) com o painel.`);
       this.emit('update', this.getSnapshot());
     } catch (err) {
       this.addLog('warn', `Não foi possível listar grupos: ${(err as Error).message}`);
     }
+  }
+
+  private extractChannelMetaFields(
+    meta: unknown,
+    fallbackJid = ''
+  ): { jid: string; name: string; invite?: string; role?: string } {
+    const raw = (meta || {}) as {
+      id?: string;
+      name?: string;
+      invite?: string;
+      viewer_metadata?: { role?: string };
+      thread_metadata?: {
+        invite?: string;
+        name?: string | { text?: string };
+      };
+    };
+    const jid = (raw.id || fallbackJid).trim();
+    const rawThreadName =
+      typeof raw.thread_metadata?.name === 'string'
+        ? raw.thread_metadata.name
+        : raw.thread_metadata?.name?.text;
+    const name = (raw.name || rawThreadName || jid.replace('@newsletter', '') || jid).trim();
+    const invite = raw.invite || raw.thread_metadata?.invite;
+    const role = raw.viewer_metadata?.role;
+    return {
+      jid,
+      name,
+      ...(invite ? { invite } : {}),
+      ...(role ? { role } : {}),
+    };
   }
 
   private isBotGroupAdmin(meta: GroupMetadata, sock: WASocket): boolean {
@@ -1500,17 +1573,85 @@ class WhatsAppBotManager extends EventEmitter {
       return { jid: '', name: '' };
     }
 
+    const channelInviteMatch = trimmed.match(/whatsapp\.com\/channel\/([A-Za-z0-9_-]{8,64})/i);
+    if (channelInviteMatch?.[1]) {
+      if (!this.sock || this.state !== 'connected') {
+        throw new Error('Conecte o WhatsApp primeiro para validar e conectar o link do canal.');
+      }
+      const code = channelInviteMatch[1];
+      let meta: unknown;
+      try {
+        meta = await this.sock.newsletterMetadata('invite', code);
+      } catch (err) {
+        const msg = (err as Error)?.message || '';
+        throw new Error(`Não foi possível encontrar o canal pelo link informado${msg ? `: ${msg}` : '.'}`);
+      }
+      if (!meta) {
+        throw new Error('Canal não encontrado ou link inválido.');
+      }
+      const parsed = this.extractChannelMetaFields(meta);
+      if (!parsed.jid || !parsed.jid.endsWith('@newsletter')) {
+        throw new Error('O link não retornou um canal (@newsletter) válido.');
+      }
+      if (parsed.role && parsed.role !== 'OWNER' && parsed.role !== 'ADMIN') {
+        throw new Error(
+          `O número conectado precisa ser criador ou administrador do canal para enviar figurinhas (cargo atual: ${parsed.role}).`
+        );
+      }
+
+      configStore.upsertChannel({ ...parsed, invite: parsed.invite || code });
+      configStore.update({
+        communityTargetJid: parsed.jid,
+        communityTargetName: parsed.name,
+      });
+      this.addLog('success', `Canal conectado via link: "${parsed.name}".`, 'Canal');
+      this.emit('update', this.getSnapshot());
+      return { jid: parsed.jid, name: parsed.name };
+    }
+
+    if (trimmed.endsWith('@newsletter')) {
+      let resolvedName =
+        (configStore.get().channels || []).find((c) => c.jid === trimmed)?.name ||
+        trimmed.replace('@newsletter', '');
+      let role: string | undefined;
+      let invite: string | undefined;
+
+      if (this.sock && this.state === 'connected') {
+        const meta = await this.sock.newsletterMetadata('jid', trimmed).catch(() => null);
+        if (meta) {
+          const parsed = this.extractChannelMetaFields(meta, trimmed);
+          resolvedName = parsed.name || resolvedName;
+          role = parsed.role;
+          invite = parsed.invite;
+          if (role && role !== 'OWNER' && role !== 'ADMIN') {
+            throw new Error(
+              `O número conectado precisa ser criador ou administrador do canal para enviar figurinhas (cargo atual: ${role}).`
+            );
+          }
+        }
+      }
+
+      configStore.upsertChannel({ jid: trimmed, name: resolvedName, invite, role });
+      configStore.update({
+        communityTargetJid: trimmed,
+        communityTargetName: resolvedName,
+      });
+      this.addLog('info', `Canal de destino atualizado para "${resolvedName}".`, 'Canal');
+      this.emit('update', this.getSnapshot());
+      return { jid: trimmed, name: resolvedName };
+    }
+
     const inviteMatch = trimmed.match(/chat\.whatsapp\.com\/(?:invite\/)?([A-Za-z0-9_-]{10,45})/i);
     if (inviteMatch?.[1]) {
       if (!this.sock || this.state !== 'connected') {
-        throw new Error('Conecte o WhatsApp primeiro para validar e entrar pelo link da comunidade.');
+        throw new Error('Conecte o WhatsApp primeiro para validar e entrar pelo link.');
       }
       const code = inviteMatch[1];
       let info: GroupMetadata;
       try {
         info = await this.sock.groupGetInviteInfo(code);
       } catch {
-        throw new Error('Link de comunidade ou grupo inválido ou expirado.');
+        throw new Error('Link de grupo ou comunidade inválido ou expirado.');
       }
 
       const cached = this.groupMetadataCache.get(info.id)?.data;
@@ -1532,11 +1673,7 @@ class WhatsAppBotManager extends EventEmitter {
         communityTargetJid: resolved.jid,
         communityTargetName: displayName,
       });
-      this.addLog(
-        'success',
-        `Destino da comunidade definido via link: "${displayName}".`,
-        'Comunidade'
-      );
+      this.addLog('success', `Destino atualizado via link: "${displayName}".`, 'Canal');
       this.emit('update', this.getSnapshot());
       return { jid: resolved.jid, name: displayName };
     }
@@ -1547,7 +1684,9 @@ class WhatsAppBotManager extends EventEmitter {
         ? `${trimmed}@g.us`
         : '';
     if (!normalizedJid) {
-      throw new Error('Informe um link válido (https://chat.whatsapp.com/...) ou o ID do grupo/comunidade.');
+      throw new Error(
+        'Informe um link de canal válido (https://whatsapp.com/channel/...) ou o ID do canal (120363...@newsletter).'
+      );
     }
 
     let resolved: { jid: string; name: string } = {
@@ -1564,9 +1703,48 @@ class WhatsAppBotManager extends EventEmitter {
       communityTargetJid: resolved.jid,
       communityTargetName: resolved.name,
     });
-    this.addLog('info', `Destino da comunidade atualizado para "${resolved.name}".`, 'Comunidade');
+    this.addLog('info', `Destino atualizado para "${resolved.name}".`, 'Canal');
     this.emit('update', this.getSnapshot());
     return resolved;
+  }
+
+  async sendTestStickerToChannel(): Promise<{ jid: string; name: string }> {
+    if (!this.sock || this.state !== 'connected') {
+      throw new Error('Conecte o WhatsApp primeiro para testar o envio no canal.');
+    }
+    const cfg = configStore.get();
+    if (!cfg.communityTargetJid) {
+      throw new Error('Selecione ou conecte um Canal do WhatsApp antes de testar.');
+    }
+
+    const isChannel = cfg.communityTargetJid.endsWith('@newsletter');
+    const target = isChannel
+      ? {
+          jid: cfg.communityTargetJid,
+          name:
+            (cfg.channels || []).find((c) => c.jid === cfg.communityTargetJid)?.name ||
+            cfg.communityTargetName ||
+            cfg.communityTargetJid,
+        }
+      : await this.resolveCommunityPostableTarget(this.sock, cfg.communityTargetJid);
+
+    const webpBuffer = await buildTestStickerBuffer(cfg.packName, cfg.packAuthor);
+    await this.sendStickerToGroup(
+      target.jid,
+      webpBuffer,
+      null,
+      undefined,
+      false,
+      0,
+      undefined,
+      false,
+      false,
+      0
+    );
+    configStore.recordCommunityForward();
+    this.addLog('success', `Figurinha de teste enviada para o canal "${target.name}".`, 'Canal');
+    this.emit('update', this.getSnapshot());
+    return target;
   }
 
   private async forwardStickerToCommunity(payload: {
@@ -1580,49 +1758,62 @@ class WhatsAppBotManager extends EventEmitter {
     const cfg = configStore.get();
     if (!cfg.communityForwardEnabled || !cfg.communityTargetJid) return;
 
+    const isChannel = cfg.communityTargetJid.endsWith('@newsletter');
+    const label = isChannel ? 'Canal' : 'Comunidade';
+
     try {
       const allowance = this.checkGlobalAllowance(false);
       if (!allowance.allowed) {
         this.addLog(
           'warn',
-          `Comunidade: encaminhamento pulado pelo limite global (${allowance.reason}).`,
-          'Comunidade'
+          `${label}: encaminhamento pulado pelo limite global (${allowance.reason}).`,
+          label
         );
         return;
       }
 
-      const target = await this.resolveCommunityPostableTarget(this.sock, cfg.communityTargetJid);
+      const target = isChannel
+        ? {
+            jid: cfg.communityTargetJid,
+            name:
+              (cfg.channels || []).find((c) => c.jid === cfg.communityTargetJid)?.name ||
+              cfg.communityTargetName ||
+              cfg.communityTargetJid,
+          }
+        : await this.resolveCommunityPostableTarget(this.sock, cfg.communityTargetJid);
+
       if (!target.jid || target.jid === payload.sourceJid) {
         return;
       }
-      const communityDelayMs = Math.max(cfg.optimization.globalMinSendDelayMs ?? 1200, 2000);
+      const forwardDelayMs = Math.max(cfg.optimization.globalMinSendDelayMs ?? 1200, 2000);
       await this.sendStickerToGroup(
         target.jid,
         payload.webpBuffer,
-        payload.audioBuffer,
+        isChannel ? null : payload.audioBuffer,
         undefined,
         false,
         payload.durationSec,
         undefined,
         false,
         payload.isAnimated,
-        communityDelayMs
+        forwardDelayMs
       );
       configStore.recordCommunityForward();
       this.addLog(
         'info',
-        `Figurinha enviada para a comunidade "${target.name}".`,
-        'Comunidade'
+        `Figurinha enviada para o ${isChannel ? 'canal' : 'grupo/comunidade'} "${target.name}".`,
+        label
       );
+      this.emit('update', this.getSnapshot());
     } catch (err) {
       if (this.isWhatsAppRateLimitError(err)) {
         this.triggerGlobalSafetyCooldown();
       }
-      const msg = (err as Error)?.message || 'Erro ao enviar na comunidade.';
+      const msg = (err as Error)?.message || `Erro ao enviar no ${label.toLowerCase()}.`;
       this.addLog(
         'warn',
-        `Não foi possível enviar a figurinha na comunidade: ${msg}`,
-        'Comunidade'
+        `Não foi possível enviar a figurinha no ${label.toLowerCase()}: ${msg}`,
+        label
       );
     }
   }
@@ -1795,8 +1986,9 @@ class WhatsAppBotManager extends EventEmitter {
     }
     await this.waitForGlobalSendSlot(signal, minGlobalDelayMs);
     const isGroup = jid.endsWith('@g.us');
+    const isChannel = jid.endsWith('@newsletter');
     const cfg = configStore.get();
-    if (!isGroup) {
+    if (!isGroup && !isChannel) {
       if (!cfg.privateModeEnabled) {
         throw new Error('Envio permitido apenas para grupos.');
       }
@@ -1817,7 +2009,7 @@ class WhatsAppBotManager extends EventEmitter {
       throw new Error('Proteção de áudio: não é permitido enviar vídeo sem áudio.');
     }
 
-    if (audioBuffer && audioBuffer.length > 0) {
+    if (!isChannel && audioBuffer && audioBuffer.length > 0) {
       const audioSeconds = Math.max(1, Math.min(10, Math.round(durationSec || 3)));
       const [stickerMedia, audioMedia] = await Promise.all([
         this.prepareMediaWithRetry(
@@ -1895,10 +2087,12 @@ class WhatsAppBotManager extends EventEmitter {
     let deliveredMessage: WAMessage | null = null;
     await this.withGroupSendLock(jid, async () => {
       throwIfJobAborted(signal);
-      const sendOpts = {
-        ...(quotedMsg ? { quoted: quotedMsg } : {}),
-        ...(isGroup ? { useCachedGroupMetadata: true } : {}),
-      };
+      const sendOpts = isChannel
+        ? {}
+        : {
+            ...(quotedMsg ? { quoted: quotedMsg } : {}),
+            ...(isGroup ? { useCachedGroupMetadata: true } : {}),
+          };
       const stickerPayload = {
         sticker: webpBuffer,
         isAnimated,

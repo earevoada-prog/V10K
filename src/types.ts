@@ -15,6 +15,14 @@ export interface GroupConfig {
   announce?: boolean;
 }
 
+export interface ChannelConfig {
+  jid: string;
+  name: string;
+  invite?: string;
+  role?: string;
+  addedAt: string;
+}
+
 export interface CommandConfig {
   audioSticker: string[];
   sticker: string[];
@@ -94,6 +102,7 @@ export interface BotConfig {
   commands: CommandConfig;
   optimization: OptimizationConfig;
   groups: GroupConfig[];
+  channels?: ChannelConfig[];
   stats: BotStats;
   customized?: boolean;
 }
