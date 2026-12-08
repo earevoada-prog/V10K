@@ -85,6 +85,12 @@ export async function deleteSavedChannel(jid: string) {
   });
 }
 
+export async function clearStickerHistory() {
+  return apiFetch<DashboardState>('/api/history/clear', {
+    method: 'POST',
+  });
+}
+
 export async function updateGroup(
   jid: string,
   patch: { enabled?: boolean; welcomeEnabled?: boolean; name?: string }

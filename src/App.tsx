@@ -50,6 +50,7 @@ const INITIAL_DASHBOARD_STATE: DashboardState = {
     sessionVersion: 0,
     queue: [],
     maxQueueSize: 15,
+    historyArchiveCount: 0,
     globalProtection: {
       enabled: true,
       sentLastMinute: 0,
@@ -79,6 +80,11 @@ const INITIAL_DASHBOARD_STATE: DashboardState = {
     communityForwardEnabled: false,
     communityTargetJid: '',
     communityTargetName: '',
+    communityHistoryEnabled: false,
+    communityHistoryTargetJid: '',
+    communityHistoryCount: 10,
+    communityHistoryIntroMessage:
+      'Olá {nome}! Bem-vindo(a) à comunidade *{comunidade}*. Aqui estão as {qtd} figurinhas mais recentes do nosso histórico:',
     adminNumbers: [],
     welcomeEnabled: true,
     welcomeMessage:
@@ -118,6 +124,7 @@ const INITIAL_DASHBOARD_STATE: DashboardState = {
       welcomesSent: 0,
       deletedPrivateMsgs: 0,
       communityForwardedCount: 0,
+      communityHistorySentCount: 0,
     },
     customized: false,
   },

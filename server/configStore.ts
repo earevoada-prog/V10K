@@ -59,6 +59,7 @@ export interface BotStats {
   welcomesSent: number;
   deletedPrivateMsgs: number;
   communityForwardedCount: number;
+  communityHistorySentCount: number;
 }
 
 export interface PrivateAccessCode {
@@ -97,6 +98,10 @@ export interface BotConfig {
   communityForwardEnabled: boolean;
   communityTargetJid: string;
   communityTargetName: string;
+  communityHistoryEnabled: boolean;
+  communityHistoryTargetJid: string;
+  communityHistoryCount: number;
+  communityHistoryIntroMessage: string;
   adminNumbers: string[];
   welcomeEnabled: boolean;
   welcomeMessage: string;
@@ -127,6 +132,11 @@ export const DEFAULT_CONFIG: BotConfig = {
   communityForwardEnabled: false,
   communityTargetJid: '',
   communityTargetName: '',
+  communityHistoryEnabled: false,
+  communityHistoryTargetJid: '',
+  communityHistoryCount: 10,
+  communityHistoryIntroMessage:
+    'Olá {nome}! Bem-vindo(a) à comunidade *{comunidade}*. Aqui estão as {qtd} figurinhas mais recentes do nosso histórico:',
   adminNumbers: [],
   welcomeEnabled: true,
   welcomeMessage:
@@ -166,6 +176,7 @@ export const DEFAULT_CONFIG: BotConfig = {
     welcomesSent: 0,
     deletedPrivateMsgs: 0,
     communityForwardedCount: 0,
+    communityHistorySentCount: 0,
   },
   customized: false,
 };
@@ -224,6 +235,17 @@ export class ConfigStore {
       communityForwardEnabled: Boolean(parsed.communityForwardEnabled),
       communityTargetJid: typeof parsed.communityTargetJid === 'string' ? parsed.communityTargetJid.trim() : '',
       communityTargetName: typeof parsed.communityTargetName === 'string' ? parsed.communityTargetName.trim() : '',
+      communityHistoryEnabled: Boolean(parsed.communityHistoryEnabled),
+      communityHistoryTargetJid:
+        typeof parsed.communityHistoryTargetJid === 'string' ? parsed.communityHistoryTargetJid.trim() : '',
+      communityHistoryCount: Math.min(
+        50,
+        Math.max(1, Number(parsed.communityHistoryCount) || DEFAULT_CONFIG.communityHistoryCount)
+      ),
+      communityHistoryIntroMessage:
+        typeof parsed.communityHistoryIntroMessage === 'string'
+          ? parsed.communityHistoryIntroMessage
+          : DEFAULT_CONFIG.communityHistoryIntroMessage,
       adminNumbers: Array.isArray(parsed.adminNumbers) ? parsed.adminNumbers : [],
       commands: {
         audioSticker: parsed.commands?.audioSticker || DEFAULT_CONFIG.commands.audioSticker,
@@ -301,6 +323,19 @@ export class ConfigStore {
         typeof patch.communityTargetName === 'string'
           ? patch.communityTargetName.trim()
           : this.config.communityTargetName,
+      communityHistoryEnabled: patch.communityHistoryEnabled ?? this.config.communityHistoryEnabled,
+      communityHistoryTargetJid:
+        typeof patch.communityHistoryTargetJid === 'string'
+          ? patch.communityHistoryTargetJid.trim()
+          : this.config.communityHistoryTargetJid,
+      communityHistoryCount:
+        patch.communityHistoryCount !== undefined
+          ? Math.min(50, Math.max(1, Number(patch.communityHistoryCount) || 10))
+          : this.config.communityHistoryCount,
+      communityHistoryIntroMessage:
+        typeof patch.communityHistoryIntroMessage === 'string'
+          ? patch.communityHistoryIntroMessage
+          : this.config.communityHistoryIntroMessage,
       adminNumbers: cleanAdmins,
       commands: {
         audioSticker: patch.commands?.audioSticker || this.config.commands.audioSticker,
@@ -487,6 +522,11 @@ export class ConfigStore {
 
   recordCommunityForward(): void {
     this.config.stats.communityForwardedCount += 1;
+    this.persist(this.config);
+  }
+
+  recordCommunityHistorySent(): void {
+    this.config.stats.communityHistorySentCount += 1;
     this.persist(this.config);
   }
 

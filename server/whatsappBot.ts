@@ -29,6 +29,7 @@ import {
   type FastSignalKeyStoreHandle,
 } from './fastSignalStore.ts';
 import { resolveSafeTempPath } from './security.ts';
+import { historyStore } from './historyStore.ts';
 import { downloadSocialMedia, extractFirstSupportedUrl } from './socialDownloader.ts';
 import { buildSticker, buildTestStickerBuffer } from './stickerEngine.ts';
 
@@ -107,6 +108,7 @@ export interface BotRuntimeSnapshot {
   sessionVersion: number;
   queue: QueueItemSnapshot[];
   maxQueueSize: number;
+  historyArchiveCount: number;
   globalProtection: GlobalProtectionSnapshot;
 }
 
@@ -414,6 +416,8 @@ class WhatsAppBotManager extends EventEmitter {
   private globalCooldownUntil = 0;
   private blockedGlobalRequests = 0;
   private globalLimitNoticeCooldowns = new Map<string, number>();
+  private recentHistoryDeliveries = new Map<string, number>();
+  private historyDeliveryChain: Promise<unknown> = Promise.resolve();
 
   constructor() {
     super();
@@ -933,6 +937,7 @@ class WhatsAppBotManager extends EventEmitter {
         createdAt: item.createdAt,
       })),
       maxQueueSize: cfg.optimization.maxQueueSize,
+      historyArchiveCount: historyStore.getCount(),
       globalProtection: this.getGlobalProtectionSnapshot(),
     };
   }
@@ -1380,6 +1385,12 @@ class WhatsAppBotManager extends EventEmitter {
 
           if (ev.action !== 'add') return;
           const cfg = configStore.get();
+          if (cfg.communityHistoryEnabled) {
+            void this.handleCommunityHistoryJoin(sock, ev.id, ev.participants).catch((err) => {
+              this.addLog('warn', `Erro ao processar histórico para novo membro: ${(err as Error).message}`, 'Histórico');
+            });
+          }
+
           if (!cfg.welcomeEnabled) return;
 
           const cachedGroup = cfg.groups.find((g) => g.jid === ev.id);
@@ -1946,6 +1957,232 @@ class WhatsAppBotManager extends EventEmitter {
     this.addLog('info', `Boas-vindas em conjunto enviada para ${mentionIds.length} membro(s)`, groupName);
   }
 
+  clearStickerHistoryArchive(): number {
+    const removed = historyStore.clear();
+    this.recentHistoryDeliveries.clear();
+    this.addLog('info', `Histórico limpo (${removed} figurinha(s) removida(s) do arquivo).`, 'Histórico');
+    this.emit('update', this.getSnapshot());
+    return removed;
+  }
+
+  private async handleCommunityHistoryJoin(
+    sock: WASocket,
+    groupJid: string,
+    participants: Array<string | { id?: string; phoneNumber?: string; lid?: string; notify?: string; name?: string }>
+  ): Promise<void> {
+    if (this.sock !== sock || this.state !== 'connected') return;
+    const cfg = configStore.get();
+    if (!cfg.communityHistoryEnabled) return;
+    if (!groupJid.endsWith('@g.us')) return;
+
+    const cachedGroup = cfg.groups.find((g) => g.jid === groupJid);
+    let groupMeta = this.groupMetadataCache.get(groupJid)?.data;
+    if (!groupMeta && !cachedGroup) {
+      groupMeta = await this.getCachedGroupMetadata(groupJid);
+      if (groupMeta) {
+        configStore.upsertGroup(groupJid, groupMeta.subject, {
+          isCommunity: Boolean(groupMeta.isCommunity),
+          isCommunityAnnounce: Boolean(groupMeta.isCommunityAnnounce),
+          ...(groupMeta.linkedParent ? { linkedParent: groupMeta.linkedParent } : {}),
+          announce: Boolean(groupMeta.announce),
+        });
+      }
+    }
+
+    const linkedParent = cachedGroup?.linkedParent || groupMeta?.linkedParent || '';
+    const isCommunitySource = Boolean(
+      cachedGroup?.isCommunity ||
+        cachedGroup?.isCommunityAnnounce ||
+        linkedParent ||
+        groupMeta?.isCommunity ||
+        groupMeta?.isCommunityAnnounce
+    );
+
+    const targetFilter = (cfg.communityHistoryTargetJid || '').trim();
+    if (targetFilter === 'all_groups') {
+      // Matches any group or community
+    } else if (!targetFilter || targetFilter === 'all_communities') {
+      if (!isCommunitySource) return;
+    } else {
+      if (groupJid !== targetFilter && linkedParent !== targetFilter) {
+        return;
+      }
+    }
+
+    const communityName = groupMeta?.subject || cachedGroup?.name || 'Comunidade';
+    const communityRootKey = linkedParent || groupJid;
+    const botId = (sock.user?.id || '').split('@')[0].split(':')[0];
+    const botLid = ((sock.user as { lid?: string } | undefined)?.lid || '').split('@')[0].split(':')[0];
+
+    for (const p of participants) {
+      const rawId = typeof p === 'string' ? p : p.id || '';
+      const rawPn = typeof p === 'string' ? '' : p.phoneNumber || '';
+      const rawLid = typeof p === 'string' ? '' : p.lid || '';
+      const idDigits = rawId.split('@')[0].split(':')[0];
+      const pnDigits = rawPn.split('@')[0].split(':')[0];
+      const lidDigits = rawLid.split('@')[0].split(':')[0];
+
+      if (
+        (botId && (idDigits === botId || pnDigits === botId)) ||
+        (botLid && (idDigits === botLid || lidDigits === botLid))
+      ) {
+        continue;
+      }
+
+      let dmJid = '';
+      if (rawPn && rawPn.endsWith('@s.whatsapp.net')) {
+        dmJid = rawPn;
+      } else if (rawId.endsWith('@s.whatsapp.net')) {
+        dmJid = rawId;
+      } else if (rawId.endsWith('@lid')) {
+        const mappedPn = await sock.signalRepository?.lidMapping?.getPNForLID(rawId).catch(() => undefined);
+        dmJid = mappedPn || rawId;
+      } else if (rawId) {
+        dmJid = rawId;
+      }
+
+      if (!dmJid) continue;
+
+      const userDedupDigits = dmJid.split('@')[0].split(':')[0];
+      const dedupKey = `${communityRootKey}:${userDedupDigits}`;
+      const now = Date.now();
+      const lastSentAt = this.recentHistoryDeliveries.get(dedupKey) || 0;
+      if (now - lastSentAt < 12 * 60 * 60 * 1000) {
+        continue;
+      }
+
+      if (this.recentHistoryDeliveries.size >= 2000) {
+        const oldestKey = this.recentHistoryDeliveries.keys().next().value;
+        if (oldestKey) this.recentHistoryDeliveries.delete(oldestKey);
+      }
+      this.recentHistoryDeliveries.set(dedupKey, now);
+
+      const memberLabel =
+        (typeof p !== 'string' && (p.notify || p.name)) ||
+        (userDedupDigits ? `+${userDedupDigits}` : 'Novo membro');
+
+      const queuedSend = this.historyDeliveryChain.then(() =>
+        this.deliverHistoryToMember(sock, dmJid, memberLabel, communityName)
+      );
+      this.historyDeliveryChain = queuedSend.catch(() => undefined);
+    }
+  }
+
+  private async deliverHistoryToMember(
+    sock: WASocket,
+    memberJid: string,
+    memberLabel: string,
+    communityName: string
+  ): Promise<void> {
+    if (this.sock !== sock || this.state !== 'connected') return;
+    const cfg = configStore.get();
+    if (!cfg.communityHistoryEnabled) return;
+
+    const limit = Math.max(1, Math.min(50, cfg.communityHistoryCount || 10));
+    const items = historyStore.getRecent(limit);
+    if (items.length === 0) {
+      this.addLog(
+        'warn',
+        `Novo membro (${memberLabel}) entrou em "${communityName}", mas ainda não há figurinhas salvas no histórico.`,
+        'Histórico'
+      );
+      return;
+    }
+
+    const allowance = this.checkGlobalAllowance(false);
+    if (!allowance.allowed) {
+      this.addLog(
+        'warn',
+        `Envio de histórico para ${memberLabel} adiado pelo limite global (${allowance.reason}).`,
+        'Histórico'
+      );
+      return;
+    }
+
+    const introTemplate = (cfg.communityHistoryIntroMessage || '').trim();
+    if (introTemplate) {
+      const introText = introTemplate
+        .replace(/\{nome\}/gi, memberLabel)
+        .replace(/\{comunidade\}/gi, communityName)
+        .replace(/\{qtd\}/gi, String(items.length));
+
+      try {
+        await this.waitForGlobalSendSlot(undefined, Math.max(cfg.optimization.globalMinSendDelayMs ?? 1200, 1400));
+        await this.withGroupSendLock(memberJid, () =>
+          sock.sendMessage(memberJid, { text: introText })
+        );
+      } catch (err) {
+        if (this.isWhatsAppRateLimitError(err)) {
+          this.triggerGlobalSafetyCooldown();
+          return;
+        }
+        this.addLog(
+          'warn',
+          `Falha ao enviar saudação do histórico para ${memberLabel}: ${(err as Error).message}`,
+          'Histórico'
+        );
+        return;
+      }
+    }
+
+    let sentCount = 0;
+    const stickerDelayMs = Math.max(cfg.optimization.globalMinSendDelayMs ?? 1200, 1500);
+    for (const item of items) {
+      if (this.sock !== sock || this.state !== 'connected') break;
+      if (!configStore.get().communityHistoryEnabled) break;
+
+      const stepAllowance = this.checkGlobalAllowance(false);
+      if (!stepAllowance.allowed) {
+        this.addLog(
+          'warn',
+          `Histórico para ${memberLabel} interrompido em ${sentCount}/${items.length} pelo limite global (${stepAllowance.reason}).`,
+          'Histórico'
+        );
+        break;
+      }
+
+      const webpBuffer = item.readBuffer();
+      if (!webpBuffer) continue;
+
+      try {
+        await this.sendStickerToGroup(
+          memberJid,
+          webpBuffer,
+          null,
+          undefined,
+          false,
+          0,
+          undefined,
+          true,
+          item.isAnimated,
+          stickerDelayMs
+        );
+        sentCount += 1;
+      } catch (err) {
+        if (this.isWhatsAppRateLimitError(err)) {
+          this.triggerGlobalSafetyCooldown();
+          break;
+        }
+        this.addLog(
+          'warn',
+          `Falha ao enviar figurinha ${sentCount + 1}/${items.length} do histórico para ${memberLabel}: ${(err as Error).message}`,
+          'Histórico'
+        );
+        break;
+      }
+    }
+
+    if (sentCount > 0) {
+      configStore.recordCommunityHistorySent();
+      this.addLog(
+        'success',
+        `Histórico com ${sentCount} figurinha(s) enviado automaticamente no privado para ${memberLabel} (${communityName}).`,
+        'Histórico'
+      );
+      this.emit('update', this.getSnapshot());
+    }
+  }
+
   private async prepareMediaWithRetry<T>(task: () => Promise<T>, signal?: AbortSignal): Promise<T> {
     let lastError: unknown;
     for (let attempt = 0; attempt < 2; attempt++) {
@@ -1988,7 +2225,7 @@ class WhatsAppBotManager extends EventEmitter {
     const isGroup = jid.endsWith('@g.us');
     const isChannel = jid.endsWith('@newsletter');
     const cfg = configStore.get();
-    if (!isGroup && !isChannel) {
+    if (!isGroup && !isChannel && !allowAuthorizedPrivate) {
       if (!cfg.privateModeEnabled) {
         throw new Error('Envio permitido apenas para grupos.');
       }
@@ -2000,7 +2237,7 @@ class WhatsAppBotManager extends EventEmitter {
           )
       );
       const user = configStore.findPrivateUser(jid, undefined, cleanDigits);
-      if (!allowAuthorizedPrivate && !isAdmin && !(user && user.enabled)) {
+      if (!isAdmin && !(user && user.enabled)) {
         throw new Error('Usuário privado não autorizado.');
       }
     }
@@ -2756,10 +2993,15 @@ class WhatsAppBotManager extends EventEmitter {
         sendMs,
         totalMs,
       });
+      historyStore.recordSticker({
+        webpBuffer: result.webpBuffer,
+        isAnimated: result.isAnimated,
+        sourceName: job.groupName,
+      });
       if (job.isPrivate) {
         configStore.recordPrivateStickerSuccess(job.groupJid, job.privateAltJid, job.privatePhone);
-        this.emit('update', this.getSnapshot());
       }
+      this.emit('update', this.getSnapshot());
 
       this.sendGroupReaction(job.sock, job.groupJid, job.msg.key, '✅', !job.isPrivate);
       this.addLog(

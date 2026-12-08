@@ -200,6 +200,11 @@ async function bootstrap() {
     res.json(buildStatePayload());
   });
 
+  app.post('/api/history/clear', (_req, res) => {
+    whatsappBot.clearStickerHistoryArchive();
+    res.json(buildStatePayload());
+  });
+
   app.post('/api/private/codes', (req, res) => {
     const maxUsers = Number(req.body?.maxUsers ?? 50);
     const customCode = typeof req.body?.customCode === 'string' ? req.body.customCode.trim() : undefined;

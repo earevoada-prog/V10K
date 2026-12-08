@@ -58,6 +58,7 @@ export interface BotStats {
   welcomesSent: number;
   deletedPrivateMsgs: number;
   communityForwardedCount: number;
+  communityHistorySentCount?: number;
 }
 
 export interface PrivateAccessCode {
@@ -96,6 +97,10 @@ export interface BotConfig {
   communityForwardEnabled: boolean;
   communityTargetJid: string;
   communityTargetName: string;
+  communityHistoryEnabled?: boolean;
+  communityHistoryTargetJid?: string;
+  communityHistoryCount?: number;
+  communityHistoryIntroMessage?: string;
   adminNumbers: string[];
   welcomeEnabled: boolean;
   welcomeMessage: string;
@@ -132,6 +137,7 @@ export interface BotRuntimeSnapshot {
   sessionVersion?: number;
   queue: QueueItemSnapshot[];
   maxQueueSize: number;
+  historyArchiveCount?: number;
   globalProtection?: GlobalProtectionSnapshot;
 }
 

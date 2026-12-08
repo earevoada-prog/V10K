@@ -2,6 +2,7 @@ import { useState, type FormEvent } from 'react';
 import {
   Check,
   Copy,
+  History,
   KeyRound,
   Link2,
   Lock,
@@ -19,6 +20,7 @@ import {
 import {
   addGroup,
   addPrivateUser,
+  clearStickerHistory,
   createPrivateCode,
   deleteGroup,
   deletePrivateCode,
@@ -59,6 +61,13 @@ export function GroupsWelcomeTab({ data, onStateUpdate }: GroupsWelcomeTabProps)
   const [manualNameInput, setManualNameInput] = useState('');
   const [communityBusy, setCommunityBusy] = useState(false);
   const [communityLinkInput, setCommunityLinkInput] = useState('');
+  const [historyBusy, setHistoryBusy] = useState(false);
+  const [historyTargetJid, setHistoryTargetJid] = useState(config.communityHistoryTargetJid || '');
+  const [historyCount, setHistoryCount] = useState(String(config.communityHistoryCount ?? 10));
+  const [historyIntro, setHistoryIntro] = useState(
+    config.communityHistoryIntroMessage ??
+      'Olá {nome}! Bem-vindo(a) à comunidade *{comunidade}*. Aqui estão as {qtd} figurinhas mais recentes do nosso histórico:'
+  );
 
   async function handleToggleCommunityForward() {
     setCommunityBusy(true);
@@ -135,6 +144,63 @@ export function GroupsWelcomeTab({ data, onStateUpdate }: GroupsWelcomeTabProps)
       setErrorMsg((err as Error).message);
     } finally {
       setCommunityBusy(false);
+    }
+  }
+
+  async function handleToggleCommunityHistory() {
+    setHistoryBusy(true);
+    setErrorMsg(null);
+    setFeedback(null);
+    try {
+      const nextState = !config.communityHistoryEnabled;
+      const next = await updateBotConfig({ communityHistoryEnabled: nextState });
+      onStateUpdate(next);
+      setFeedback(
+        nextState
+          ? 'Envio automático de histórico para novos membros da comunidade ativado!'
+          : 'Envio automático de histórico para novos membros desativado.'
+      );
+    } catch (err) {
+      setErrorMsg((err as Error).message);
+    } finally {
+      setHistoryBusy(false);
+    }
+  }
+
+  async function handleSaveHistorySettings(e: FormEvent) {
+    e.preventDefault();
+    setHistoryBusy(true);
+    setErrorMsg(null);
+    setFeedback(null);
+    try {
+      const parsedCount = Math.min(50, Math.max(1, Number(historyCount) || 10));
+      setHistoryCount(String(parsedCount));
+      const next = await updateBotConfig({
+        communityHistoryTargetJid: historyTargetJid,
+        communityHistoryCount: parsedCount,
+        communityHistoryIntroMessage: historyIntro,
+      });
+      onStateUpdate(next);
+      setFeedback('Configurações do histórico automático salvas.');
+    } catch (err) {
+      setErrorMsg((err as Error).message);
+    } finally {
+      setHistoryBusy(false);
+    }
+  }
+
+  async function handleClearHistoryArchive() {
+    setHistoryBusy(true);
+    setErrorMsg(null);
+    setFeedback(null);
+    try {
+      const next = await clearStickerHistory();
+      onStateUpdate(next);
+      setFeedback('Arquivo de histórico de figurinhas limpo.');
+    } catch (err) {
+      setErrorMsg((err as Error).message);
+    } finally {
+      setHistoryBusy(false);
     }
   }
 
@@ -863,6 +929,159 @@ export function GroupsWelcomeTab({ data, onStateUpdate }: GroupsWelcomeTabProps)
             </form>
           </div>
         </div>
+      </section>
+
+      {/* Auto-Send Sticker History to New Community Members */}
+      <section className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+        <div
+          className={`p-6 border-b border-slate-200 flex flex-wrap items-center justify-between gap-4 ${
+            config.communityHistoryEnabled ? 'bg-emerald-50/50' : 'bg-white'
+          }`}
+        >
+          <div className="flex items-start gap-3.5">
+            <div
+              className={`w-10 h-10 rounded-lg border flex items-center justify-center shrink-0 ${
+                config.communityHistoryEnabled
+                  ? 'bg-emerald-600 border-emerald-700 text-white'
+                  : 'bg-slate-100 border-slate-200 text-slate-600'
+              }`}
+            >
+              <History className="w-5 h-5" />
+            </div>
+            <div>
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 className="text-base font-semibold text-slate-900">
+                  Histórico Automático para Novos Membros da Comunidade
+                </h2>
+                <span
+                  className={`text-xs font-semibold ${
+                    config.communityHistoryEnabled ? 'text-emerald-700' : 'text-slate-500'
+                  }`}
+                >
+                  · {config.communityHistoryEnabled ? 'Ativado' : 'Desativado'}
+                </span>
+              </div>
+              <p className="text-xs text-slate-600 mt-1 max-w-2xl">
+                Sempre que uma pessoa nova entrar na comunidade, o bot detecta automaticamente e envia no privado dela as figurinhas recentes salvas no histórico.
+              </p>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            disabled={historyBusy}
+            onClick={handleToggleCommunityHistory}
+            className={`inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 ${
+              config.communityHistoryEnabled
+                ? 'bg-slate-900 hover:bg-slate-800 text-white'
+                : 'bg-emerald-600 hover:bg-emerald-700 text-white'
+            }`}
+          >
+            <History className="w-3.5 h-3.5" />
+            {config.communityHistoryEnabled ? 'Desativar envio de histórico' : 'Ativar envio de histórico'}
+          </button>
+        </div>
+
+        <form onSubmit={handleSaveHistorySettings} className="p-6 space-y-5">
+          <div className="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-slate-200 text-xs">
+            <div className="flex flex-wrap items-center gap-2 text-slate-600">
+              <span className="font-mono tabular-nums font-semibold text-slate-900">
+                {bot.historyArchiveCount ?? 0} figurinha(s) no histórico
+              </span>
+              <span aria-hidden="true">·</span>
+              <span className="font-mono tabular-nums">
+                {config.stats?.communityHistorySentCount ?? 0} membro(s) atendido(s)
+              </span>
+              <span aria-hidden="true">·</span>
+              <span>Guarda automaticamente até as últimas 100 figurinhas geradas</span>
+            </div>
+
+            {(bot.historyArchiveCount ?? 0) > 0 && (
+              <button
+                type="button"
+                disabled={historyBusy}
+                onClick={handleClearHistoryArchive}
+                className="inline-flex items-center gap-1.5 text-xs text-red-600 hover:text-red-700 font-medium whitespace-nowrap shrink-0"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                Limpar histórico
+              </button>
+            )}
+          </div>
+
+          <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+            <div className="lg:col-span-2 space-y-1.5">
+              <label className="block text-xs font-medium text-slate-700" htmlFor="history-target-select">
+                Comunidade ou grupo monitorado
+              </label>
+              <select
+                id="history-target-select"
+                disabled={historyBusy}
+                value={historyTargetJid}
+                onChange={(e) => setHistoryTargetJid(e.target.value)}
+                className="w-full px-3 py-2 text-xs bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-emerald-600"
+              >
+                <option value="">Todas as comunidades (avisos e subgrupos vinculados)</option>
+                <option value="all_groups">Todos os grupos e comunidades conectados</option>
+                {sortedCommunityOptions.map((g) => (
+                  <option key={g.jid} value={g.jid}>
+                    {formatGroupOptionLabel(g)}
+                  </option>
+                ))}
+              </select>
+              <p className="text-[11px] text-slate-500">
+                Cada membro recebe o histórico uma única vez ao entrar (mesmo que entre na comunidade e nos avisos ao mesmo tempo).
+              </p>
+            </div>
+
+            <div className="space-y-1.5">
+              <label className="block text-xs font-medium text-slate-700" htmlFor="history-count-input">
+                Figurinhas enviadas por pessoa
+              </label>
+              <input
+                id="history-count-input"
+                type="number"
+                min={1}
+                max={50}
+                value={historyCount}
+                onChange={(e) => setHistoryCount(e.target.value)}
+                className="w-full px-3 py-2 text-xs font-mono tabular-nums bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-emerald-600"
+              />
+              <p className="text-[11px] text-slate-500">
+                Entre 1 e 50 figurinhas mais recentes (envio cadenciado com proteção anti-ban).
+              </p>
+            </div>
+          </div>
+
+          <div className="space-y-1.5">
+            <label className="block text-xs font-medium text-slate-700" htmlFor="history-intro-input">
+              Mensagem inicial antes do histórico (opcional)
+            </label>
+            <textarea
+              id="history-intro-input"
+              rows={2}
+              value={historyIntro}
+              onChange={(e) => setHistoryIntro(e.target.value)}
+              placeholder="Olá {nome}! Bem-vindo(a) à comunidade *{comunidade}*. Aqui estão as {qtd} figurinhas mais recentes:"
+              className="w-full px-3 py-2 text-xs bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-emerald-600"
+            />
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <p className="text-[11px] text-slate-500">
+                Variáveis disponíveis: <span className="font-mono">{'{nome}'}</span>,{' '}
+                <span className="font-mono">{'{comunidade}'}</span> e{' '}
+                <span className="font-mono">{'{qtd}'}</span>. Deixe vazio para enviar só as figurinhas.
+              </p>
+              <button
+                type="submit"
+                disabled={historyBusy}
+                className="inline-flex items-center gap-1.5 px-4 py-2 bg-slate-900 hover:bg-slate-800 disabled:opacity-50 text-white text-xs font-medium rounded-lg whitespace-nowrap shrink-0"
+              >
+                <Save className="w-3.5 h-3.5" />
+                Salvar histórico
+              </button>
+            </div>
+          </div>
+        </form>
       </section>
 
       {/* Group-Only Rule Bar */}
