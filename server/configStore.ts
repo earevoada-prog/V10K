@@ -33,6 +33,11 @@ export interface OptimizationConfig {
   cooldownSec: number;
   maxDownloadMb: number;
   renderKeepAliveEnabled: boolean;
+  globalLimitEnabled: boolean;
+  globalMaxStickersPerMinute: number;
+  globalMaxStickersPerHour: number;
+  globalMinSendDelayMs: number;
+  globalMaxClearsPerMinute: number;
 }
 
 export interface BotStats {
@@ -133,6 +138,11 @@ export const DEFAULT_CONFIG: BotConfig = {
     cooldownSec: 4,
     maxDownloadMb: 50,
     renderKeepAliveEnabled: true,
+    globalLimitEnabled: true,
+    globalMaxStickersPerMinute: 12,
+    globalMaxStickersPerHour: 180,
+    globalMinSendDelayMs: 1200,
+    globalMaxClearsPerMinute: 6,
   },
   groups: [],
   stats: {
@@ -216,6 +226,11 @@ export class ConfigStore {
         ...(parsed.optimization || {}),
         maxDurationSec: Math.min(10, Math.max(2, Number(parsed.optimization?.maxDurationSec) || 10)),
         maxDownloadMb: Math.min(100, Math.max(5, Number(parsed.optimization?.maxDownloadMb) || 50)),
+        globalLimitEnabled: parsed.optimization?.globalLimitEnabled ?? true,
+        globalMaxStickersPerMinute: Math.min(60, Math.max(1, Number(parsed.optimization?.globalMaxStickersPerMinute) || 12)),
+        globalMaxStickersPerHour: Math.min(1000, Math.max(10, Number(parsed.optimization?.globalMaxStickersPerHour) || 180)),
+        globalMinSendDelayMs: Math.min(10000, Math.max(0, Number(parsed.optimization?.globalMinSendDelayMs ?? 1200))),
+        globalMaxClearsPerMinute: Math.min(30, Math.max(1, Number(parsed.optimization?.globalMaxClearsPerMinute) || 6)),
       },
       stats: { ...DEFAULT_CONFIG.stats, ...(parsed.stats || {}) },
       groups: Array.isArray(parsed.groups) ? parsed.groups : [],
@@ -302,6 +317,24 @@ export class ConfigStore {
     next.optimization.maxQueueSize = Math.max(1, Math.min(25, Number(next.optimization.maxQueueSize) || 15));
     next.optimization.cooldownSec = Math.max(0, Math.min(30, Number(next.optimization.cooldownSec ?? 4)));
     next.optimization.maxDownloadMb = Math.max(5, Math.min(100, Number(next.optimization.maxDownloadMb) || 50));
+    next.optimization.globalLimitEnabled =
+      patch.optimization?.globalLimitEnabled ?? this.config.optimization.globalLimitEnabled ?? true;
+    next.optimization.globalMaxStickersPerMinute = Math.max(
+      1,
+      Math.min(60, Number(next.optimization.globalMaxStickersPerMinute) || 12)
+    );
+    next.optimization.globalMaxStickersPerHour = Math.max(
+      10,
+      Math.min(1000, Number(next.optimization.globalMaxStickersPerHour) || 180)
+    );
+    next.optimization.globalMinSendDelayMs = Math.max(
+      0,
+      Math.min(10000, Number(next.optimization.globalMinSendDelayMs ?? 1200))
+    );
+    next.optimization.globalMaxClearsPerMinute = Math.max(
+      1,
+      Math.min(30, Number(next.optimization.globalMaxClearsPerMinute) || 6)
+    );
 
     this.config = next;
     this.persist(next);

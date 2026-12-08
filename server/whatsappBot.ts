@@ -79,6 +79,19 @@ interface InternalQueueJob {
   abortController?: AbortController;
 }
 
+export interface GlobalProtectionSnapshot {
+  enabled: boolean;
+  sentLastMinute: number;
+  maxPerMinute: number;
+  sentLastHour: number;
+  maxPerHour: number;
+  clearsLastMinute: number;
+  maxClearsPerMinute: number;
+  minSendDelayMs: number;
+  cooldownActiveUntil: string | null;
+  blockedRequests: number;
+}
+
 export interface BotRuntimeSnapshot {
   connectionState: ConnectionState;
   connectionQuality: ConnectionQuality;
@@ -94,6 +107,7 @@ export interface BotRuntimeSnapshot {
   sessionVersion: number;
   queue: QueueItemSnapshot[];
   maxQueueSize: number;
+  globalProtection: GlobalProtectionSnapshot;
 }
 
 function ensureDirs(): void {
@@ -390,6 +404,16 @@ class WhatsAppBotManager extends EventEmitter {
   private groupMetadataCache = new Map<string, { data: GroupMetadata; expiresAt: number }>();
   private inFlightGroupMetadata = new Map<string, Promise<GroupMetadata | undefined>>();
   private groupSendChains = new Map<string, Promise<unknown>>();
+  private globalSendTimestamps: number[] = [];
+  private globalClearTimestamps: number[] = [];
+  private lastGlobalSendAt = 0;
+  private lastGlobalClearAt = 0;
+  private globalSendGateChain: Promise<unknown> = Promise.resolve();
+  private globalClearGateChain: Promise<unknown> = Promise.resolve();
+  private pendingClearJids = new Set<string>();
+  private globalCooldownUntil = 0;
+  private blockedGlobalRequests = 0;
+  private globalLimitNoticeCooldowns = new Map<string, number>();
 
   constructor() {
     super();
@@ -492,59 +516,316 @@ class WhatsAppBotManager extends EventEmitter {
     ).catch(() => {});
   }
 
+  private pruneGlobalWindows(now = Date.now()): {
+    sentLastMinute: number;
+    sentLastHour: number;
+    clearsLastMinute: number;
+  } {
+    const hourCutoff = now - 3_600_000;
+    const minCutoff = now - 60_000;
+    while (this.globalSendTimestamps.length > 0 && this.globalSendTimestamps[0] < hourCutoff) {
+      this.globalSendTimestamps.shift();
+    }
+    while (this.globalClearTimestamps.length > 0 && this.globalClearTimestamps[0] < minCutoff) {
+      this.globalClearTimestamps.shift();
+    }
+    let sentLastMinute = 0;
+    for (let i = this.globalSendTimestamps.length - 1; i >= 0; i--) {
+      if (this.globalSendTimestamps[i] >= minCutoff) {
+        sentLastMinute += 1;
+      } else {
+        break;
+      }
+    }
+    return {
+      sentLastMinute,
+      sentLastHour: this.globalSendTimestamps.length,
+      clearsLastMinute: this.globalClearTimestamps.length,
+    };
+  }
+
+  private getGlobalProtectionSnapshot(): GlobalProtectionSnapshot {
+    const cfg = configStore.get();
+    const now = Date.now();
+    const counts = this.pruneGlobalWindows(now);
+    return {
+      enabled: cfg.optimization.globalLimitEnabled ?? true,
+      sentLastMinute: counts.sentLastMinute,
+      maxPerMinute: cfg.optimization.globalMaxStickersPerMinute || 12,
+      sentLastHour: counts.sentLastHour,
+      maxPerHour: cfg.optimization.globalMaxStickersPerHour || 180,
+      clearsLastMinute: counts.clearsLastMinute,
+      maxClearsPerMinute: cfg.optimization.globalMaxClearsPerMinute || 6,
+      minSendDelayMs: cfg.optimization.globalMinSendDelayMs ?? 1200,
+      cooldownActiveUntil:
+        this.globalCooldownUntil > now ? new Date(this.globalCooldownUntil).toISOString() : null,
+      blockedRequests: this.blockedGlobalRequests,
+    };
+  }
+
+  private isWhatsAppRateLimitError(err: unknown): boolean {
+    const e = err as { status?: number; output?: { statusCode?: number }; message?: string };
+    const status = e?.status ?? e?.output?.statusCode;
+    if (status === 429 || status === 420) return true;
+    const msg = e?.message || '';
+    return /rate[-_ ]?overlimit|too many|temporarily blocked|spam|429|420/i.test(msg);
+  }
+
+  private triggerGlobalSafetyCooldown(): void {
+    const now = Date.now();
+    const wasActive = this.globalCooldownUntil > now;
+    this.globalCooldownUntil = Math.max(this.globalCooldownUntil, now + 45_000);
+    if (!wasActive) {
+      this.addLog(
+        'warn',
+        'Proteção Anti-Ban: limite temporário do WhatsApp detectado. Pausando envios por 45s para proteger o número.'
+      );
+      this.emit('update', this.getSnapshot());
+    }
+  }
+
+  private checkGlobalAllowance(includeQueue = true): {
+    allowed: boolean;
+    reason?: string;
+    waitSec?: number;
+  } {
+    const cfg = configStore.get();
+    if (!(cfg.optimization.globalLimitEnabled ?? true)) {
+      return { allowed: true };
+    }
+    const now = Date.now();
+    if (this.globalCooldownUntil > now) {
+      const waitSec = Math.max(1, Math.ceil((this.globalCooldownUntil - now) / 1000));
+      return {
+        allowed: false,
+        waitSec,
+        reason: 'Pausa preventiva anti-ban ativa no WhatsApp',
+      };
+    }
+
+    const { sentLastMinute, sentLastHour } = this.pruneGlobalWindows(now);
+    const pendingCount = includeQueue ? this.requestQueue.length : 0;
+    const maxPerMin = cfg.optimization.globalMaxStickersPerMinute || 12;
+    const maxPerHour = cfg.optimization.globalMaxStickersPerHour || 180;
+
+    if (sentLastMinute + pendingCount >= maxPerMin) {
+      return {
+        allowed: false,
+        waitSec: 15,
+        reason: `Limite global por minuto atingido (${maxPerMin}/min)`,
+      };
+    }
+    if (sentLastHour + pendingCount >= maxPerHour) {
+      return {
+        allowed: false,
+        waitSec: 120,
+        reason: `Limite global por hora atingido (${maxPerHour}/h)`,
+      };
+    }
+    return { allowed: true };
+  }
+
+  private handleGlobalLimitBlocked(
+    sock: WASocket,
+    jid: string,
+    msg: WAMessage,
+    reason: string,
+    waitSec: number,
+    isPrivate: boolean
+  ): void {
+    this.blockedGlobalRequests += 1;
+    this.addLog(
+      'warn',
+      `Proteção Global Anti-Ban bloqueou pedido: ${reason}.`,
+      isPrivate ? 'Privado' : 'Grupo'
+    );
+    this.emit('update', this.getSnapshot());
+
+    const now = Date.now();
+    const lastNotice = this.globalLimitNoticeCooldowns.get(jid) || 0;
+    if (now - lastNotice < 60_000) {
+      return;
+    }
+    this.globalLimitNoticeCooldowns.set(jid, now);
+    if (this.globalLimitNoticeCooldowns.size > 300) {
+      this.globalLimitNoticeCooldowns.clear();
+    }
+
+    const noticeText = `Proteção anti-ban: ${reason}. Aguarde cerca de ${waitSec}s antes de pedir novamente para proteger o número.`;
+    this.withGroupSendLock(jid, async () => {
+      const sent = await sock
+        .sendMessage(
+          jid,
+          { text: noticeText },
+          isPrivate ? { quoted: msg } : { quoted: msg, useCachedGroupMetadata: true }
+        )
+        .catch(() => undefined);
+      if (isPrivate && configStore.get().privateAutoClearEnabled) {
+        this.schedulePrivateChatClear(sock, jid, sent || msg);
+      }
+    }).catch(() => {});
+  }
+
+  private async sleepAbortable(ms: number, signal?: AbortSignal): Promise<void> {
+    if (ms <= 0) return;
+    throwIfJobAborted(signal);
+    await new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        signal?.removeEventListener('abort', onAbort);
+        resolve();
+      }, ms);
+      const onAbort = () => {
+        clearTimeout(timer);
+        reject(signal?.reason instanceof Error ? signal.reason : new Error('Pedido cancelado.'));
+      };
+      if (signal) {
+        signal.addEventListener('abort', onAbort, { once: true });
+      }
+    });
+  }
+
+  private waitForGlobalSendSlot(signal?: AbortSignal, minOverrideMs = 0): Promise<void> {
+    const run = this.globalSendGateChain.then(async () => {
+      throwIfJobAborted(signal);
+      const cfg = configStore.get();
+      const enabled = cfg.optimization.globalLimitEnabled ?? true;
+
+      if (enabled) {
+        const now = Date.now();
+        if (this.globalCooldownUntil > now) {
+          const remaining = this.globalCooldownUntil - now;
+          if (remaining > 20_000) {
+            throw new Error('Pausa anti-ban ativa para proteger o número do WhatsApp.');
+          }
+          await this.sleepAbortable(remaining, signal);
+        }
+
+        const baseDelay = Math.max(cfg.optimization.globalMinSendDelayMs ?? 1200, minOverrideMs);
+        if (baseDelay > 0 && this.lastGlobalSendAt > 0) {
+          const jitter = Math.floor(Math.random() * 250);
+          const waitMs = this.lastGlobalSendAt + baseDelay + jitter - Date.now();
+          if (waitMs > 0) {
+            await this.sleepAbortable(waitMs, signal);
+          }
+        }
+      }
+
+      const sentAt = Date.now();
+      this.lastGlobalSendAt = sentAt;
+      this.globalSendTimestamps.push(sentAt);
+      this.pruneGlobalWindows(sentAt);
+    });
+
+    this.globalSendGateChain = run.catch(() => undefined);
+    return run;
+  }
+
   private schedulePrivateChatClear(
     sock: WASocket,
     jid: string,
     anchorMsg: WAMessage,
-    excludeJobId?: string
+    excludeJobId?: string,
+    delayMs = 950,
+    silentLog = false
   ): void {
+    const msgId = anchorMsg.key?.id;
+    if (!msgId) return;
+    if (this.pendingClearJids.has(jid)) return;
+    this.pendingClearJids.add(jid);
+
     const timer = setTimeout(() => {
-      if (this.sock !== sock || this.state !== 'connected') return;
-      if (this.requestQueue.some((j) => j.id !== excludeJobId && j.groupJid === jid)) return;
-
-      this.withGroupSendLock(jid, async () => {
-        if (this.sock !== sock || this.state !== 'connected') return;
-        if (this.requestQueue.some((j) => j.id !== excludeJobId && j.groupJid === jid)) return;
-
-        const msgId = anchorMsg.key?.id;
-        if (!msgId) return;
-        const msgTs = Number(anchorMsg.messageTimestamp) || Math.floor(Date.now() / 1000);
-        const payload = {
-          delete: true as const,
-          lastMessages: [
-            {
-              key: {
-                remoteJid: anchorMsg.key?.remoteJid || jid,
-                id: msgId,
-                fromMe: Boolean(anchorMsg.key?.fromMe),
-              },
-              messageTimestamp: msgTs,
-            },
-          ],
-        };
-
-        for (let attempt = 0; attempt < 2; attempt++) {
-          try {
-            await sock.chatModify(payload, jid);
-            configStore.recordDeletedPrivateMsg();
-            this.addLog(
-              'info',
-              'Conversa privada apagada automaticamente após o envio para economizar memória.',
-              'Privado'
-            );
-            this.emit('update', this.getSnapshot());
+      const enqueueClear = this.globalClearGateChain.then(async () => {
+        try {
+          if (this.sock !== sock || this.state !== 'connected') return;
+          if (excludeJobId && this.requestQueue.some((j) => j.id !== excludeJobId && j.groupJid === jid)) {
             return;
-          } catch (err) {
-            if (attempt === 0) {
-              await new Promise((r) => setTimeout(r, 650));
-              continue;
-            }
-            const reason = (err as Error)?.message || 'erro desconhecido';
-            this.addLog('warn', `Não foi possível limpar conversa privada (${jid}): ${reason}`, 'Privado');
           }
+          if (!excludeJobId && this.requestQueue.some((j) => j.groupJid === jid)) {
+            return;
+          }
+
+          const cfg = configStore.get();
+          const globalEnabled = cfg.optimization.globalLimitEnabled ?? true;
+          if (globalEnabled) {
+            if (this.globalCooldownUntil > Date.now()) {
+              return;
+            }
+            const maxClears = Math.max(1, cfg.optimization.globalMaxClearsPerMinute || 6);
+            const minGapMs = Math.max(2500, Math.floor(60_000 / maxClears));
+            if (this.lastGlobalClearAt > 0) {
+              const waitGap = this.lastGlobalClearAt + minGapMs - Date.now();
+              if (waitGap > 0) {
+                await new Promise((r) => setTimeout(r, waitGap));
+              }
+            }
+            const { clearsLastMinute } = this.pruneGlobalWindows();
+            if (clearsLastMinute >= maxClears && this.globalClearTimestamps[0]) {
+              const waitWindow = this.globalClearTimestamps[0] + 60_500 - Date.now();
+              if (waitWindow > 0 && waitWindow <= 45_000) {
+                await new Promise((r) => setTimeout(r, waitWindow));
+              } else if (waitWindow > 45_000) {
+                return;
+              }
+            }
+          }
+
+          if (this.sock !== sock || this.state !== 'connected') return;
+
+          await this.withGroupSendLock(jid, async () => {
+            if (this.sock !== sock || this.state !== 'connected') return;
+            const msgTs = Number(anchorMsg.messageTimestamp) || Math.floor(Date.now() / 1000);
+            const payload = {
+              delete: true as const,
+              lastMessages: [
+                {
+                  key: {
+                    remoteJid: anchorMsg.key?.remoteJid || jid,
+                    id: msgId,
+                    fromMe: Boolean(anchorMsg.key?.fromMe),
+                  },
+                  messageTimestamp: msgTs,
+                },
+              ],
+            };
+
+            for (let attempt = 0; attempt < 2; attempt++) {
+              try {
+                await sock.chatModify(payload, jid);
+                const clearedAt = Date.now();
+                this.lastGlobalClearAt = clearedAt;
+                this.globalClearTimestamps.push(clearedAt);
+                this.pruneGlobalWindows(clearedAt);
+                configStore.recordDeletedPrivateMsg();
+                if (!silentLog) {
+                  this.addLog(
+                    'info',
+                    'Conversa privada apagada automaticamente após o envio para economizar memória.',
+                    'Privado'
+                  );
+                }
+                this.emit('update', this.getSnapshot());
+                return;
+              } catch (err) {
+                if (this.isWhatsAppRateLimitError(err)) {
+                  this.triggerGlobalSafetyCooldown();
+                  return;
+                }
+                if (attempt === 0) {
+                  await new Promise((r) => setTimeout(r, 650));
+                  continue;
+                }
+                const reason = (err as Error)?.message || 'erro desconhecido';
+                this.addLog('warn', `Não foi possível limpar conversa privada (${jid}): ${reason}`, 'Privado');
+              }
+            }
+          });
+        } finally {
+          this.pendingClearJids.delete(jid);
         }
-      }).catch(() => {});
-    }, 950);
+      });
+
+      this.globalClearGateChain = enqueueClear.catch(() => undefined);
+    }, delayMs);
     timer.unref();
   }
 
@@ -655,6 +936,7 @@ class WhatsAppBotManager extends EventEmitter {
         createdAt: item.createdAt,
       })),
       maxQueueSize: cfg.optimization.maxQueueSize,
+      globalProtection: this.getGlobalProtectionSnapshot(),
     };
   }
 
@@ -1302,10 +1584,21 @@ class WhatsAppBotManager extends EventEmitter {
     if (!cfg.communityForwardEnabled || !cfg.communityTargetJid) return;
 
     try {
+      const allowance = this.checkGlobalAllowance(false);
+      if (!allowance.allowed) {
+        this.addLog(
+          'warn',
+          `Comunidade: encaminhamento pulado pelo limite global (${allowance.reason}).`,
+          'Comunidade'
+        );
+        return;
+      }
+
       const target = await this.resolveCommunityPostableTarget(this.sock, cfg.communityTargetJid);
       if (!target.jid || target.jid === payload.sourceJid) {
         return;
       }
+      const communityDelayMs = Math.max(cfg.optimization.globalMinSendDelayMs ?? 1200, 2000);
       await this.sendStickerToGroup(
         target.jid,
         payload.webpBuffer,
@@ -1315,7 +1608,8 @@ class WhatsAppBotManager extends EventEmitter {
         payload.durationSec,
         undefined,
         false,
-        payload.isAnimated
+        payload.isAnimated,
+        communityDelayMs
       );
       configStore.recordCommunityForward();
       this.addLog(
@@ -1324,6 +1618,9 @@ class WhatsAppBotManager extends EventEmitter {
         'Comunidade'
       );
     } catch (err) {
+      if (this.isWhatsAppRateLimitError(err)) {
+        this.triggerGlobalSafetyCooldown();
+      }
       const msg = (err as Error)?.message || 'Erro ao enviar na comunidade.';
       this.addLog(
         'warn',
@@ -1368,6 +1665,8 @@ class WhatsAppBotManager extends EventEmitter {
     this.requestQueue = [];
     this.activeWorkers = 0;
     this.groupSendChains.clear();
+    this.pendingClearJids.clear();
+    this.globalCooldownUntil = 0;
     this.addLog('info', 'Bot desconectado manualmente.');
     this.emit('update', this.getSnapshot());
   }
@@ -1490,12 +1789,14 @@ class WhatsAppBotManager extends EventEmitter {
     durationSec = 0,
     signal?: AbortSignal,
     allowAuthorizedPrivate = false,
-    isAnimated = false
+    isAnimated = false,
+    minGlobalDelayMs = 0
   ): Promise<{ sentAudio: boolean; sentMessage: WAMessage | null }> {
     throwIfJobAborted(signal);
     if (!this.sock || this.state !== 'connected') {
       throw new Error('WhatsApp não está conectado.');
     }
+    await this.waitForGlobalSendSlot(signal, minGlobalDelayMs);
     const isGroup = jid.endsWith('@g.us');
     const cfg = configStore.get();
     if (!isGroup) {
@@ -1579,6 +1880,9 @@ class WhatsAppBotManager extends EventEmitter {
             ),
           ]);
         } catch (err) {
+          if (this.isWhatsAppRateLimitError(err)) {
+            this.triggerGlobalSafetyCooldown();
+          }
           const msg = (err as Error)?.message || '';
           if (/Unexpected end of JSON|AuthFileCorruptError|sender-key/i.test(msg) && this.activeKeyStore) {
             this.activeKeyStore.keys.set({ 'sender-key-memory': { [jid]: null } });
@@ -1613,6 +1917,9 @@ class WhatsAppBotManager extends EventEmitter {
         ]);
         deliveredMessage = sent || null;
       } catch (err) {
+        if (this.isWhatsAppRateLimitError(err)) {
+          this.triggerGlobalSafetyCooldown();
+        }
         const msg = (err as Error)?.message || '';
         if (/Unexpected end of JSON|AuthFileCorruptError|sender-key/i.test(msg) && this.activeKeyStore) {
           this.activeKeyStore.keys.set({ 'sender-key-memory': { [jid]: null } });
@@ -1671,25 +1978,8 @@ class WhatsAppBotManager extends EventEmitter {
     if (!cfg.privateModeEnabled) {
       if (!cfg.deleteNonAdminPrivateMsgs || isAdmin) return;
 
-      // Delete/clear non-admin private conversation immediately so inbox stays clean and lightweight
-      try {
-        await sock.chatModify(
-          {
-            delete: true,
-            lastMessages: [
-              {
-                key: msg.key,
-                messageTimestamp: Number(msg.messageTimestamp) || Math.floor(Date.now() / 1000),
-              },
-            ],
-          },
-          jid
-        );
-        configStore.recordDeletedPrivateMsg();
-        this.addLog('info', `Mensagem privada de +${phoneDigits || 'desconhecido'} apagada automaticamente.`);
-      } catch {
-        // Ignore if WhatsApp rejects delete on ephemeral thread
-      }
+      // Queue paced deletion of non-admin private conversation so inbox stays clean without triggering chatModify floods
+      this.schedulePrivateChatClear(sock, jid, msg, undefined, 1200, true);
       return;
     }
 
@@ -1920,6 +2210,19 @@ class WhatsAppBotManager extends EventEmitter {
       return;
     }
 
+    const globalCheck = this.checkGlobalAllowance(true);
+    if (!globalCheck.allowed) {
+      this.handleGlobalLimitBlocked(
+        sock,
+        jid,
+        msg,
+        globalCheck.reason || 'Limite global anti-ban atingido',
+        globalCheck.waitSec || 15,
+        true
+      );
+      return;
+    }
+
     this.senderCooldowns.set(jid, now);
     if (this.senderCooldowns.size > 500) {
       this.senderCooldowns.clear();
@@ -2094,6 +2397,19 @@ class WhatsAppBotManager extends EventEmitter {
         );
       }).catch(() => {});
       this.addLog('warn', `Fila cheia (${maxQueue} pedidos). Pedido recusado.`, group.name);
+      return;
+    }
+
+    const globalCheck = this.checkGlobalAllowance(true);
+    if (!globalCheck.allowed) {
+      this.handleGlobalLimitBlocked(
+        sock,
+        jid,
+        msg,
+        globalCheck.reason || 'Limite global anti-ban atingido',
+        globalCheck.waitSec || 15,
+        false
+      );
       return;
     }
 

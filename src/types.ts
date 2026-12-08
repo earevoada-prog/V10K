@@ -32,6 +32,11 @@ export interface OptimizationConfig {
   cooldownSec: number;
   maxDownloadMb: number;
   renderKeepAliveEnabled: boolean;
+  globalLimitEnabled: boolean;
+  globalMaxStickersPerMinute: number;
+  globalMaxStickersPerHour: number;
+  globalMinSendDelayMs: number;
+  globalMaxClearsPerMinute: number;
 }
 
 export interface BotStats {
@@ -118,6 +123,20 @@ export interface BotRuntimeSnapshot {
   sessionVersion?: number;
   queue: QueueItemSnapshot[];
   maxQueueSize: number;
+  globalProtection?: GlobalProtectionSnapshot;
+}
+
+export interface GlobalProtectionSnapshot {
+  enabled: boolean;
+  sentLastMinute: number;
+  maxPerMinute: number;
+  sentLastHour: number;
+  maxPerHour: number;
+  clearsLastMinute: number;
+  maxClearsPerMinute: number;
+  minSendDelayMs: number;
+  cooldownActiveUntil: string | null;
+  blockedRequests: number;
 }
 
 export interface ActivityLog {
