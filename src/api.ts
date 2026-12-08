@@ -59,35 +59,16 @@ export async function updateBotConfig(patch: Partial<BotConfig>) {
   });
 }
 
-export async function selectCommunityTarget(target: string) {
-  return apiFetch<DashboardState>('/api/community/select', {
+export async function syncGroupByLink(inviteLink: string) {
+  return apiFetch<DashboardState>('/api/bot/sync-group-link', {
     method: 'POST',
-    body: JSON.stringify({ target }),
+    body: JSON.stringify({ inviteLink }),
   });
 }
 
-export async function selectChannelTarget(target: string) {
-  return apiFetch<DashboardState>('/api/channel/select', {
-    method: 'POST',
-    body: JSON.stringify({ target }),
-  });
-}
-
-export async function testChannelSend() {
-  return apiFetch<DashboardState>('/api/channel/test', {
-    method: 'POST',
-  });
-}
-
-export async function deleteSavedChannel(jid: string) {
-  return apiFetch<DashboardState>(`/api/channels/${encodeURIComponent(jid)}`, {
+export async function clearTargetGroup() {
+  return apiFetch<DashboardState>('/api/bot/target-group', {
     method: 'DELETE',
-  });
-}
-
-export async function clearStickerHistory() {
-  return apiFetch<DashboardState>('/api/history/clear', {
-    method: 'POST',
   });
 }
 
@@ -101,62 +82,8 @@ export async function updateGroup(
   });
 }
 
-export async function addGroup(jid: string, name: string) {
-  return apiFetch<DashboardState>('/api/groups', {
-    method: 'POST',
-    body: JSON.stringify({ jid, name }),
-  });
-}
-
 export async function deleteGroup(jid: string) {
   return apiFetch<DashboardState>(`/api/groups/${encodeURIComponent(jid)}`, {
     method: 'DELETE',
   });
 }
-
-export async function createPrivateCode(maxUsers: number, customCode?: string) {
-  return apiFetch<DashboardState>('/api/private/codes', {
-    method: 'POST',
-    body: JSON.stringify({ maxUsers, customCode: customCode || undefined }),
-  });
-}
-
-export async function updatePrivateCode(
-  code: string,
-  patch: { active?: boolean; maxUsers?: number }
-) {
-  return apiFetch<DashboardState>(`/api/private/codes/${encodeURIComponent(code)}`, {
-    method: 'PATCH',
-    body: JSON.stringify(patch),
-  });
-}
-
-export async function deletePrivateCode(code: string) {
-  return apiFetch<DashboardState>(`/api/private/codes/${encodeURIComponent(code)}`, {
-    method: 'DELETE',
-  });
-}
-
-export async function addPrivateUser(phone: string, name?: string) {
-  return apiFetch<DashboardState>('/api/private/users', {
-    method: 'POST',
-    body: JSON.stringify({ phone, name: name || undefined }),
-  });
-}
-
-export async function updatePrivateUser(
-  id: string,
-  patch: { enabled?: boolean; name?: string }
-) {
-  return apiFetch<DashboardState>(`/api/private/users/${encodeURIComponent(id)}`, {
-    method: 'PATCH',
-    body: JSON.stringify(patch),
-  });
-}
-
-export async function deletePrivateUser(id: string) {
-  return apiFetch<DashboardState>(`/api/private/users/${encodeURIComponent(id)}`, {
-    method: 'DELETE',
-  });
-}
-

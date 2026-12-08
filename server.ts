@@ -133,6 +133,27 @@ async function bootstrap() {
     res.json(buildStatePayload());
   });
 
+  app.post('/api/bot/sync-group-link', async (req, res) => {
+    const inviteLink = typeof req.body?.inviteLink === 'string' ? req.body.inviteLink.trim() : '';
+    if (!inviteLink) {
+      res.status(400).json({ error: 'Cole o link de convite do grupo do WhatsApp.' });
+      return;
+    }
+    try {
+      await whatsappBot.syncGroupByInviteLink(inviteLink);
+      res.json(buildStatePayload());
+    } catch (err) {
+      res.status(400).json({ error: (err as Error).message });
+    }
+  });
+
+  app.delete('/api/bot/target-group', (_req, res) => {
+    configStore.clearTargetGroup();
+    whatsappBot.addLog('info', 'Trava de grupo único removida. Bot pronto para sincronizar novo grupo.');
+    whatsappBot.emit('update', whatsappBot.getSnapshot());
+    res.json(buildStatePayload());
+  });
+
   app.get('/api/bot/session-backup', async (_req, res) => {
     if (!whatsappBot.hasSavedSession()) {
       res.status(404).json({ error: 'Nenhuma sessão WhatsApp conectada para exportar.' });
@@ -164,128 +185,6 @@ async function bootstrap() {
     res.json(buildStatePayload());
   });
 
-  app.post('/api/community/select', async (req, res) => {
-    const target = typeof req.body?.target === 'string' ? req.body.target.trim() : '';
-    try {
-      await whatsappBot.resolveAndSelectCommunity(target);
-      res.json(buildStatePayload());
-    } catch (err) {
-      res.status(400).json({ error: (err as Error).message });
-    }
-  });
-
-  app.post('/api/channel/select', async (req, res) => {
-    const target = typeof req.body?.target === 'string' ? req.body.target.trim() : '';
-    try {
-      await whatsappBot.resolveAndSelectCommunity(target);
-      res.json(buildStatePayload());
-    } catch (err) {
-      res.status(400).json({ error: (err as Error).message });
-    }
-  });
-
-  app.post('/api/channel/test', async (_req, res) => {
-    try {
-      await whatsappBot.sendTestStickerToChannel();
-      res.json(buildStatePayload());
-    } catch (err) {
-      res.status(400).json({ error: (err as Error).message });
-    }
-  });
-
-  app.delete('/api/channels/:jid', (req, res) => {
-    const jid = decodeURIComponent(req.params.jid);
-    configStore.removeChannel(jid);
-    whatsappBot.emit('update', whatsappBot.getSnapshot());
-    res.json(buildStatePayload());
-  });
-
-  app.post('/api/history/clear', (_req, res) => {
-    whatsappBot.clearStickerHistoryArchive();
-    res.json(buildStatePayload());
-  });
-
-  app.post('/api/private/codes', (req, res) => {
-    const maxUsers = Number(req.body?.maxUsers ?? 50);
-    const customCode = typeof req.body?.customCode === 'string' ? req.body.customCode.trim() : undefined;
-    if (!Number.isFinite(maxUsers) || maxUsers < 1 || maxUsers > 5000) {
-      res.status(400).json({ error: 'Informe um limite entre 1 e 5000 pessoas.' });
-      return;
-    }
-    try {
-      const created = configStore.createPrivateCode(maxUsers, customCode);
-      whatsappBot.addLog(
-        'info',
-        `Código privado gerado: ${created.code} (limite de ${created.maxUsers} pessoas).`,
-        'Privado'
-      );
-      res.json(buildStatePayload());
-    } catch (err) {
-      res.status(400).json({ error: (err as Error).message });
-    }
-  });
-
-  app.patch('/api/private/codes/:code', (req, res) => {
-    const code = decodeURIComponent(req.params.code);
-    const patch: { active?: boolean; maxUsers?: number } = {};
-    if (typeof req.body?.active === 'boolean') patch.active = req.body.active;
-    if (req.body?.maxUsers !== undefined) {
-      const num = Number(req.body.maxUsers);
-      if (!Number.isFinite(num) || num < 1 || num > 5000) {
-        res.status(400).json({ error: 'Limite de pessoas inválido (1 a 5000).' });
-        return;
-      }
-      patch.maxUsers = num;
-    }
-    const updated = configStore.updatePrivateCode(code, patch);
-    if (!updated) {
-      res.status(404).json({ error: 'Código privado não encontrado.' });
-      return;
-    }
-    whatsappBot.emit('update', whatsappBot.getSnapshot());
-    res.json(buildStatePayload());
-  });
-
-  app.delete('/api/private/codes/:code', (req, res) => {
-    const code = decodeURIComponent(req.params.code);
-    configStore.deletePrivateCode(code);
-    whatsappBot.emit('update', whatsappBot.getSnapshot());
-    res.json(buildStatePayload());
-  });
-
-  app.post('/api/private/users', (req, res) => {
-    const phone = typeof req.body?.phone === 'string' ? req.body.phone.trim() : '';
-    const name = typeof req.body?.name === 'string' ? req.body.name.trim() : undefined;
-    try {
-      const created = configStore.upsertManualPrivateUser(phone, name);
-      whatsappBot.addLog('info', `Usuário privado liberado manualmente: ${created.name}.`, 'Privado');
-      res.json(buildStatePayload());
-    } catch (err) {
-      res.status(400).json({ error: (err as Error).message });
-    }
-  });
-
-  app.patch('/api/private/users/:id', (req, res) => {
-    const id = decodeURIComponent(req.params.id);
-    const patch: { enabled?: boolean; name?: string } = {};
-    if (typeof req.body?.enabled === 'boolean') patch.enabled = req.body.enabled;
-    if (typeof req.body?.name === 'string' && req.body.name.trim()) patch.name = req.body.name.trim();
-    const updated = configStore.updatePrivateUser(id, patch);
-    if (!updated) {
-      res.status(404).json({ error: 'Usuário privado não encontrado.' });
-      return;
-    }
-    whatsappBot.emit('update', whatsappBot.getSnapshot());
-    res.json(buildStatePayload());
-  });
-
-  app.delete('/api/private/users/:id', (req, res) => {
-    const id = decodeURIComponent(req.params.id);
-    configStore.deletePrivateUser(id);
-    whatsappBot.emit('update', whatsappBot.getSnapshot());
-    res.json(buildStatePayload());
-  });
-
   app.patch('/api/groups/:jid', (req, res) => {
     const jid = decodeURIComponent(req.params.jid);
     if (!jid.endsWith('@g.us')) {
@@ -301,19 +200,10 @@ async function bootstrap() {
     if (typeof req.body?.enabled === 'boolean') patch.enabled = req.body.enabled;
     if (typeof req.body?.welcomeEnabled === 'boolean') patch.welcomeEnabled = req.body.welcomeEnabled;
     if (typeof req.body?.name === 'string' && req.body.name.trim()) patch.name = req.body.name.trim();
-    configStore.upsertGroup(jid, patch.name || current.name, patch);
-    res.json(buildStatePayload());
-  });
-
-  app.post('/api/groups', (req, res) => {
-    const rawJid = typeof req.body?.jid === 'string' ? req.body.jid.trim() : '';
-    const name = typeof req.body?.name === 'string' ? req.body.name.trim() : '';
-    if (!rawJid) {
-      res.status(400).json({ error: 'Informe o ID do grupo.' });
-      return;
+    const updated = configStore.upsertGroup(jid, patch.name || current.name, patch);
+    if (configStore.get().targetGroupJid === jid && patch.name) {
+      configStore.update({ targetGroupName: updated.name });
     }
-    const normalizedJid = rawJid.endsWith('@g.us') ? rawJid : `${rawJid}@g.us`;
-    configStore.upsertGroup(normalizedJid, name || normalizedJid.replace('@g.us', ''), { enabled: true });
     res.json(buildStatePayload());
   });
 

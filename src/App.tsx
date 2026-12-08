@@ -50,16 +50,13 @@ const INITIAL_DASHBOARD_STATE: DashboardState = {
     sessionVersion: 0,
     queue: [],
     maxQueueSize: 15,
-    historyArchiveCount: 0,
     globalProtection: {
       enabled: true,
       sentLastMinute: 0,
-      maxPerMinute: 12,
+      maxPerMinute: 15,
       sentLastHour: 0,
-      maxPerHour: 180,
-      clearsLastMinute: 0,
-      maxClearsPerMinute: 6,
-      minSendDelayMs: 1200,
+      maxPerHour: 220,
+      minSendDelayMs: 800,
       cooldownActiveUntil: null,
       blockedRequests: 0,
     },
@@ -71,24 +68,14 @@ const INITIAL_DASHBOARD_STATE: DashboardState = {
     prefix: '!',
     defaultFraming: 'cover',
     groupOnly: true,
+    targetGroupJid: null,
+    targetGroupName: '',
+    targetGroupInviteLink: '',
+    clearPrivateChatsOnMessage: false,
     autoRegisterGroups: true,
-    deleteNonAdminPrivateMsgs: false,
-    privateModeEnabled: false,
-    privateAutoClearEnabled: true,
-    privateAccessCodes: [],
-    privateUsers: [],
-    communityForwardEnabled: false,
-    communityTargetJid: '',
-    communityTargetName: '',
-    communityHistoryEnabled: false,
-    communityHistoryTargetJid: '',
-    communityHistoryCount: 10,
-    communityHistoryIntroMessage:
-      'Olá {nome}! Bem-vindo(a) à comunidade *{comunidade}*. Aqui estão as {qtd} figurinhas mais recentes do nosso histórico:',
-    adminNumbers: [],
     welcomeEnabled: true,
     welcomeMessage:
-      'Salve {nome}! Bem-vindo(a) ao grupo *{grupo}*.\n\nComandos disponíveis aqui no grupo:\n• *!som* + vídeo ou link (Instagram, TikTok, X) → Figurinha de vídeo (com áudio)\n• *!fig* + foto, GIF, vídeo ou link → Figurinha normal, GIF ou foto\n• *!menu* → Ver ajuda',
+      'Salve {nome}! Bem-vindo(a) ao grupo *{grupo}*.\n\nComandos disponíveis aqui no grupo:\n• *!som* ou */som* + vídeo ou link (Instagram, TikTok, X) → Figurinha de vídeo (com áudio)\n• *!fig* ou */fig* + foto, GIF, vídeo ou link → Figurinha normal, GIF ou foto\n• *!menu* → Ver ajuda',
     commands: {
       audioSticker: ['som', 'a', 'audio'],
       sticker: ['fig', 'f', 's', 'gif'],
@@ -102,17 +89,15 @@ const INITIAL_DASHBOARD_STATE: DashboardState = {
       audioBitrateKbps: 24,
       maxConcurrentJobs: 1,
       maxQueueSize: 15,
-      cooldownSec: 4,
+      cooldownSec: 3,
       maxDownloadMb: 50,
       renderKeepAliveEnabled: true,
       globalLimitEnabled: true,
-      globalMaxStickersPerMinute: 12,
-      globalMaxStickersPerHour: 180,
-      globalMinSendDelayMs: 1200,
-      globalMaxClearsPerMinute: 6,
+      globalMaxStickersPerMinute: 15,
+      globalMaxStickersPerHour: 220,
+      globalMinSendDelayMs: 800,
     },
     groups: [],
-    channels: [],
     stats: {
       totalStickers: 0,
       totalAudioStickers: 0,
@@ -122,9 +107,6 @@ const INITIAL_DASHBOARD_STATE: DashboardState = {
       avgEncodeMs: 0,
       avgSendMs: 0,
       welcomesSent: 0,
-      deletedPrivateMsgs: 0,
-      communityForwardedCount: 0,
-      communityHistorySentCount: 0,
     },
     customized: false,
   },
@@ -144,7 +126,33 @@ function loadInitialState(): DashboardState {
     if (raw) {
       const parsed = JSON.parse(raw) as DashboardState;
       if (parsed && parsed.bot && parsed.config) {
-        return parsed;
+        return {
+          ...INITIAL_DASHBOARD_STATE,
+          ...parsed,
+          bot: {
+            ...INITIAL_DASHBOARD_STATE.bot,
+            ...parsed.bot,
+            globalProtection: {
+              ...INITIAL_DASHBOARD_STATE.bot.globalProtection!,
+              ...(parsed.bot.globalProtection || {}),
+            },
+          },
+          config: {
+            ...INITIAL_DASHBOARD_STATE.config,
+            ...parsed.config,
+            optimization: {
+              ...INITIAL_DASHBOARD_STATE.config.optimization,
+              ...(parsed.config.optimization || {}),
+            },
+            stats: {
+              ...INITIAL_DASHBOARD_STATE.config.stats,
+              ...(parsed.config.stats || {}),
+            },
+            groups: Array.isArray(parsed.config.groups) ? parsed.config.groups : [],
+          },
+          logs: Array.isArray(parsed.logs) ? parsed.logs : [],
+          metrics: { ...INITIAL_DASHBOARD_STATE.metrics, ...(parsed.metrics || {}) },
+        };
       }
     }
   } catch {
@@ -167,7 +175,7 @@ function loadInitialTab(): TabId {
 
 const NAV_ITEMS: Array<{ id: TabId; label: string; icon: typeof QrCode }> = [
   { id: 'connection', label: 'Conexão e Fila', icon: QrCode },
-  { id: 'groups', label: 'Grupos e Privado', icon: Users },
+  { id: 'groups', label: 'Grupo e Privado', icon: Users },
   { id: 'commands', label: 'Comandos Básicos', icon: Terminal },
   { id: 'render', label: 'Mapa e Render 24/7', icon: Cpu },
 ];
@@ -178,7 +186,6 @@ export default function App() {
   const [refreshing, setRefreshing] = useState(false);
   const lastBackedUpVersionRef = useRef<number>(-1);
   const autoRestoreTriedRef = useRef(false);
-
   const autoConfigRestoreTriedRef = useRef(false);
 
   function applyState(next: DashboardState) {
@@ -191,14 +198,7 @@ export default function App() {
       };
       localStorage.setItem(STATE_CACHE_KEY, JSON.stringify(lightweight));
 
-      if (
-        next.config.customized ||
-        next.config.groups.length > 0 ||
-        next.config.adminNumbers.length > 0 ||
-        next.config.privateModeEnabled ||
-        next.config.privateAccessCodes.length > 0 ||
-        next.config.privateUsers.length > 0
-      ) {
+      if (next.config.customized || next.config.groups.length > 0) {
         const { stats: _stats, ...configWithoutStats } = next.config;
         localStorage.setItem(
           CONFIG_BACKUP_KEY,
@@ -227,14 +227,10 @@ export default function App() {
       .then((next) => {
         applyState(next);
 
-        // Auto-restore saved config from browser localStorage when server starts with fresh defaults
         if (
           !autoConfigRestoreTriedRef.current &&
           !next.config.customized &&
-          next.config.groups.length === 0 &&
-          !next.config.privateModeEnabled &&
-          next.config.privateAccessCodes.length === 0 &&
-          next.config.privateUsers.length === 0
+          next.config.groups.length === 0
         ) {
           autoConfigRestoreTriedRef.current = true;
           try {
@@ -252,7 +248,6 @@ export default function App() {
           }
         }
 
-        // If server restarted cleanly with no session (e.g. site update), auto-restore from browser storage
         if (
           !autoRestoreTriedRef.current &&
           !next.bot.hasSavedSession &&
@@ -292,7 +287,6 @@ export default function App() {
     };
   }, []);
 
-  // Automatically sync live WhatsApp session into browser localStorage whenever connected
   useEffect(() => {
     const version = data.bot.sessionVersion ?? 0;
     if (
@@ -410,7 +404,7 @@ export default function App() {
 
           <div className="flex items-center gap-3 shrink-0">
             <span className="hidden sm:inline text-xs text-slate-500">
-              Instagram · TikTok · X · {data.config.privateModeEnabled ? 'Grupos e Privado' : 'Somente Grupos'}
+              Instagram · TikTok · X · Grupo Único
             </span>
             <button
               type="button"

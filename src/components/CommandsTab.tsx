@@ -60,7 +60,7 @@ export function CommandsTab({ data, onStateUpdate }: CommandsTabProps) {
           Comandos Básicos do Bot e Metadados EXIF
         </h2>
         <p className="text-xs text-slate-500 mt-0.5">
-          Funciona enviando o link na frente do comando (ex: !som link) ou marcando/respondendo um vídeo ou link já enviado no grupo
+          Funciona nos grupos com o prefixo configurado ou com / (ex: !som ou /som + vídeo ou link) e também marcando/respondendo uma mídia já enviada
         </p>
       </div>
 

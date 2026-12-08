@@ -1,12 +1,14 @@
 import { execFile } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import type { OptimizationConfig, StickerFraming } from './configStore.ts';
 
 const execFileAsync = promisify(execFile);
 const TMP_DIR = path.resolve(process.cwd(), 'tmp');
+const FFMPEG_THREADS = String(Math.min(4, Math.max(2, os.cpus().length || 2)));
 
 export interface StickerBuildOptions {
   inputPath: string;
@@ -202,7 +204,7 @@ async function runFfprobeJson(
   throwIfAborted(signal);
   const args = ['-v', 'quiet'];
   if (fast) {
-    args.push('-probesize', '2000000', '-analyzeduration', '2000000');
+    args.push('-probesize', '1000000', '-analyzeduration', '1000000');
   }
   args.push('-print_format', 'json', '-show_format', '-show_streams', inputPath);
 
@@ -216,6 +218,18 @@ async function runFfprobeJson(
   } catch (err) {
     if (signal?.aborted) throw err;
     return null;
+  }
+}
+
+function isJpegFile(filePath: string): boolean {
+  try {
+    const fd = fs.openSync(filePath, 'r');
+    const buf = Buffer.alloc(3);
+    const bytes = fs.readSync(fd, buf, 0, 3, 0);
+    fs.closeSync(fd);
+    return bytes === 3 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff;
+  } catch {
+    return false;
   }
 }
 
@@ -235,6 +249,14 @@ async function probeMedia(
   }
   if (isTextErrorPayload(inputPath)) {
     throw new Error('A mídia recebida não é um vídeo ou imagem válido.');
+  }
+  if (isJpegFile(inputPath)) {
+    return {
+      isAnimated: false,
+      hasAudio: false,
+      durationSec: 0,
+      videoCodec: 'mjpeg',
+    };
   }
   if (isAnimatedWebpFile(inputPath)) {
     return {
@@ -366,10 +388,21 @@ export async function buildSticker(opts: StickerBuildOptions): Promise<StickerBu
           fs.existsSync(opts.audioInputPath) &&
           fs.statSync(opts.audioInputPath).size > 256
       );
-      let probe =
-        opts.knownIsStaticImage && !opts.withAudio
-          ? { isAnimated: false, hasAudio: false, durationSec: 0, videoCodec: 'image' }
-          : await probeMedia(opts.inputPath, signal);
+      let probe: {
+        isAnimated: boolean;
+        hasAudio: boolean;
+        durationSec: number;
+        videoCodec: string;
+        needsWebpDecode?: boolean;
+      };
+      if (opts.knownIsStaticImage) {
+        if (opts.withAudio && !hasValidAudioFile) {
+          throw new Error('Proteção de áudio: envie um vídeo que tenha áudio para usar este comando.');
+        }
+        probe = { isAnimated: false, hasAudio: false, durationSec: 0, videoCodec: 'image' };
+      } else {
+        probe = await probeMedia(opts.inputPath, signal);
+      }
 
       let decodedTempGif: string | null = null;
       let effectiveInputPath = opts.inputPath;
@@ -424,11 +457,11 @@ export async function buildSticker(opts: StickerBuildOptions): Promise<StickerBu
           const ffArgs: string[] = [
             '-y',
             '-threads',
-            '2',
+            FFMPEG_THREADS,
             '-probesize',
-            '5000000',
+            '1000000',
             '-analyzeduration',
-            '5000000',
+            '1000000',
             '-fflags',
             '+genpts+discardcorrupt',
           ];
@@ -437,9 +470,9 @@ export async function buildSticker(opts: StickerBuildOptions): Promise<StickerBu
           }
           const needsTrim =
             pass.duration > 0 && (probe.durationSec === 0 || pass.duration < probe.durationSec - 0.08);
-          const preInputLimit = probe.durationSec > 12 && pass.duration > 0;
+          const preInputLimit = probe.durationSec > pass.duration + 0.5 && pass.duration > 0;
           if (preInputLimit) {
-            ffArgs.push('-t', pass.duration.toFixed(2));
+            ffArgs.push('-t', (pass.duration + 0.35).toFixed(2));
           }
           ffArgs.push('-i', effectiveInputPath);
 
@@ -582,15 +615,15 @@ export async function buildSticker(opts: StickerBuildOptions): Promise<StickerBu
         const initialQuality = clampedDuration > 7 ? 24 : clampedDuration > 4.5 ? 28 : 34;
         const passes: EncodePass[] = probe.isAnimated
           ? [
-              { fps: pass0Fps, quality: initialQuality, duration: clampedDuration, compressionLevel: 2, innerSize: 512 },
-              { fps: Math.min(5, pass0Fps), quality: 16, duration: clampedDuration, compressionLevel: 3, innerSize: 512 },
-              { fps: 4, quality: 10, duration: Math.min(clampedDuration, 7), compressionLevel: 4, innerSize: 416 },
-              { fps: 4, quality: 6, duration: Math.min(clampedDuration, 5), compressionLevel: 4, innerSize: 352 },
-              { fps: 3, quality: 4, duration: Math.min(clampedDuration, 4), compressionLevel: 4, innerSize: 288 },
+              { fps: pass0Fps, quality: initialQuality, duration: clampedDuration, compressionLevel: 1, innerSize: 512 },
+              { fps: Math.min(5, pass0Fps), quality: 16, duration: clampedDuration, compressionLevel: 2, innerSize: 512 },
+              { fps: 4, quality: 10, duration: Math.min(clampedDuration, 7), compressionLevel: 3, innerSize: 416 },
+              { fps: 4, quality: 6, duration: Math.min(clampedDuration, 5), compressionLevel: 3, innerSize: 352 },
+              { fps: 3, quality: 4, duration: Math.min(clampedDuration, 4), compressionLevel: 3, innerSize: 288 },
             ]
           : [
-              { fps: null, quality: 80, duration: 0, compressionLevel: 2, innerSize: 512 },
-              { fps: null, quality: 55, duration: 0, compressionLevel: 4, innerSize: 512 },
+              { fps: null, quality: 78, duration: 0, compressionLevel: 1, innerSize: 512 },
+              { fps: null, quality: 55, duration: 0, compressionLevel: 3, innerSize: 512 },
             ];
 
         const firstPass = await encodeWebpPass(passes[0], opts.withAudio);
@@ -674,37 +707,3 @@ export async function buildSticker(opts: StickerBuildOptions): Promise<StickerBu
     signal
   );
 }
-
-export async function buildTestStickerBuffer(packName: string, packAuthor: string): Promise<Buffer> {
-  ensureTmpDir();
-  const outWebpPath = path.join(TMP_DIR, `test-sticker-${crypto.randomUUID()}.webp`);
-  try {
-    await execFileAsync(
-      'ffmpeg',
-      [
-        '-y',
-        '-f',
-        'lavfi',
-        '-i',
-        'color=c=0x10B981:s=512x512:d=1',
-        '-vf',
-        'drawbox=x=36:y=36:w=440:h=440:color=0xFFFFFF@0.9:t=12',
-        '-frames:v',
-        '1',
-        '-c:v',
-        'libwebp',
-        '-quality',
-        '85',
-        outWebpPath,
-      ],
-      { timeout: 10000 }
-    );
-    const rawWebp = fs.readFileSync(outWebpPath);
-    return injectWhatsAppExif(rawWebp, packName, packAuthor);
-  } finally {
-    if (fs.existsSync(outWebpPath)) {
-      fs.unlinkSync(outWebpPath);
-    }
-  }
-}
-

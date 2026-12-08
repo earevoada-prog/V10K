@@ -14,24 +14,21 @@ const GLOBAL_PRESETS = [
     label: 'Conservador (Número novo)',
     perMin: 8,
     perHour: 90,
-    delayMs: 2000,
-    clearsPerMin: 4,
+    delayMs: 1800,
   },
   {
     id: 'balanced',
     label: 'Equilibrado (Recomendado)',
-    perMin: 12,
-    perHour: 180,
-    delayMs: 1200,
-    clearsPerMin: 6,
+    perMin: 15,
+    perHour: 220,
+    delayMs: 800,
   },
   {
     id: 'high',
     label: 'Alto fluxo (Número antigo)',
     perMin: 25,
     perHour: 350,
-    delayMs: 700,
-    clearsPerMin: 10,
+    delayMs: 400,
   },
 ] as const;
 
@@ -43,23 +40,20 @@ export function RenderOptTab({ data, onStateUpdate }: RenderOptTabProps) {
   const [audioBitrateKbps, setAudioBitrateKbps] = useState(config.optimization.audioBitrateKbps);
   const [maxConcurrentJobs, setMaxConcurrentJobs] = useState(config.optimization.maxConcurrentJobs);
   const [maxQueueSize, setMaxQueueSize] = useState(config.optimization.maxQueueSize ?? 15);
-  const [cooldownSec, setCooldownSec] = useState(config.optimization.cooldownSec ?? 4);
+  const [cooldownSec, setCooldownSec] = useState(config.optimization.cooldownSec ?? 3);
   const [maxDownloadMb, setMaxDownloadMb] = useState(config.optimization.maxDownloadMb ?? 50);
 
   const [globalLimitEnabled, setGlobalLimitEnabled] = useState(
     config.optimization.globalLimitEnabled ?? true
   );
   const [globalMaxPerMin, setGlobalMaxPerMin] = useState(
-    config.optimization.globalMaxStickersPerMinute ?? 12
+    config.optimization.globalMaxStickersPerMinute ?? 15
   );
   const [globalMaxPerHour, setGlobalMaxPerHour] = useState(
-    config.optimization.globalMaxStickersPerHour ?? 180
+    config.optimization.globalMaxStickersPerHour ?? 220
   );
   const [globalMinDelayMs, setGlobalMinDelayMs] = useState(
-    config.optimization.globalMinSendDelayMs ?? 1200
-  );
-  const [globalMaxClearsPerMin, setGlobalMaxClearsPerMin] = useState(
-    config.optimization.globalMaxClearsPerMinute ?? 6
+    config.optimization.globalMinSendDelayMs ?? 800
   );
 
   const [savingGlobal, setSavingGlobal] = useState(false);
@@ -84,8 +78,6 @@ export function RenderOptTab({ data, onStateUpdate }: RenderOptTabProps) {
     maxPerMinute: globalMaxPerMin,
     sentLastHour: 0,
     maxPerHour: globalMaxPerHour,
-    clearsLastMinute: 0,
-    maxClearsPerMinute: globalMaxClearsPerMin,
     minSendDelayMs: globalMinDelayMs,
     cooldownActiveUntil: null,
     blockedRequests: 0,
@@ -99,8 +91,8 @@ export function RenderOptTab({ data, onStateUpdate }: RenderOptTabProps) {
     {
       node: '1. Entrada & Filtro',
       file: 'whatsappBot.ts',
-      desc: 'Lê grupo direto do cache (0ms), apaga PV de não-ADM e reage ⏳.',
-      metric: `${config.stats.deletedPrivateMsgs} PVs limpos`,
+      desc: 'Aceita apenas o grupo travado por link, valida !som / /som em 0ms e limpa PV em 2º plano se ativado.',
+      metric: `${config.stats.welcomesSent} boas-vindas`,
     },
     {
       node: '2. Fila FIFO + Watchdog',
@@ -117,13 +109,13 @@ export function RenderOptTab({ data, onStateUpdate }: RenderOptTabProps) {
     {
       node: '4. Motor FFmpeg WebP+Opus',
       file: 'stickerEngine.ts',
-      desc: 'Quadrado 512×512 CFR até 10s + Opus aresample sincronizado para não travar áudio.',
+      desc: 'Quadrado 512×512 CFR até 10s + Opus aresample sincronizado com fast-path de imagens.',
       metric: config.stats.avgEncodeMs > 0 ? `${config.stats.avgEncodeMs} ms médio` : 'Aguardando',
     },
     {
       node: '5. Entrega no Grupo',
       file: 'whatsappBot.ts',
-      desc: 'Envia StickerMessage, atualiza reação para ✅ e limpa /tmp.',
+      desc: 'Upload paralelo antes do envio, entrega StickerMessage, reage ✅ e limpa /tmp.',
       metric: config.stats.avgSendMs > 0 ? `${config.stats.avgSendMs} ms médio` : 'Aguardando',
     },
   ];
@@ -141,7 +133,6 @@ export function RenderOptTab({ data, onStateUpdate }: RenderOptTabProps) {
           globalMaxStickersPerMinute: globalMaxPerMin,
           globalMaxStickersPerHour: globalMaxPerHour,
           globalMinSendDelayMs: globalMinDelayMs,
-          globalMaxClearsPerMinute: globalMaxClearsPerMin,
         },
       });
       setGlobalLimitEnabled(next.config.optimization.globalLimitEnabled);
@@ -171,13 +162,11 @@ export function RenderOptTab({ data, onStateUpdate }: RenderOptTabProps) {
           globalMaxStickersPerMinute: globalMaxPerMin,
           globalMaxStickersPerHour: globalMaxPerHour,
           globalMinSendDelayMs: globalMinDelayMs,
-          globalMaxClearsPerMinute: globalMaxClearsPerMin,
         },
       });
       setGlobalMaxPerMin(next.config.optimization.globalMaxStickersPerMinute);
       setGlobalMaxPerHour(next.config.optimization.globalMaxStickersPerHour);
       setGlobalMinDelayMs(next.config.optimization.globalMinSendDelayMs);
-      setGlobalMaxClearsPerMin(next.config.optimization.globalMaxClearsPerMinute);
       onStateUpdate(next);
       setGlobalFeedback('Limites globais anti-ban aplicados em tempo real.');
     } catch (err) {
@@ -192,7 +181,6 @@ export function RenderOptTab({ data, onStateUpdate }: RenderOptTabProps) {
     setGlobalMaxPerMin(preset.perMin);
     setGlobalMaxPerHour(preset.perHour);
     setGlobalMinDelayMs(preset.delayMs);
-    setGlobalMaxClearsPerMin(preset.clearsPerMin);
     setGlobalFeedback(null);
   }
 
@@ -216,7 +204,6 @@ export function RenderOptTab({ data, onStateUpdate }: RenderOptTabProps) {
           globalMaxStickersPerMinute: globalMaxPerMin,
           globalMaxStickersPerHour: globalMaxPerHour,
           globalMinSendDelayMs: globalMinDelayMs,
-          globalMaxClearsPerMinute: globalMaxClearsPerMin,
         },
       });
       onStateUpdate(next);
@@ -305,7 +292,7 @@ export function RenderOptTab({ data, onStateUpdate }: RenderOptTabProps) {
                 </span>
               </div>
               <p className="text-xs text-slate-600 mt-1 max-w-2xl">
-                Controla o volume total de figurinhas enviadas, espaça envios em rajada (inclusive na comunidade) e limita o apagamento automático de conversas no privado para evitar bloqueio ou queda do número.
+                Controla o volume total de figurinhas enviadas nos grupos e espaça envios em rajada para evitar bloqueio ou queda do número.
               </p>
             </div>
           </div>
@@ -327,7 +314,7 @@ export function RenderOptTab({ data, onStateUpdate }: RenderOptTabProps) {
 
         <div className="p-6 space-y-5">
           {/* Live sliding-window usage strip */}
-          <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 pb-5 border-b border-slate-200">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 pb-5 border-b border-slate-200">
             <div>
               <p className="text-xs text-slate-500">Envios no último minuto</p>
               <p className="mt-1 text-lg font-mono tabular-nums font-semibold text-slate-900">
@@ -341,14 +328,6 @@ export function RenderOptTab({ data, onStateUpdate }: RenderOptTabProps) {
               <p className="mt-1 text-lg font-mono tabular-nums font-semibold text-slate-900">
                 {liveGlobal.sentLastHour}{' '}
                 <span className="text-xs font-normal text-slate-500">/ {liveGlobal.maxPerHour} h</span>
-              </p>
-            </div>
-
-            <div>
-              <p className="text-xs text-slate-500">Limpezas de PV / minuto</p>
-              <p className="mt-1 text-lg font-mono tabular-nums font-semibold text-slate-900">
-                {liveGlobal.clearsLastMinute}{' '}
-                <span className="text-xs font-normal text-slate-500">/ {liveGlobal.maxClearsPerMinute} min</span>
               </p>
             </div>
 
@@ -379,8 +358,7 @@ export function RenderOptTab({ data, onStateUpdate }: RenderOptTabProps) {
                 const isSelected =
                   globalMaxPerMin === preset.perMin &&
                   globalMaxPerHour === preset.perHour &&
-                  globalMinDelayMs === preset.delayMs &&
-                  globalMaxClearsPerMin === preset.clearsPerMin;
+                  globalMinDelayMs === preset.delayMs;
                 return (
                   <button
                     key={preset.id}
@@ -401,7 +379,7 @@ export function RenderOptTab({ data, onStateUpdate }: RenderOptTabProps) {
 
           {/* Numeric settings */}
           <form onSubmit={handleSaveGlobalLimits} className="space-y-4">
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
               <div>
                 <label className="block text-xs font-medium text-slate-700 mb-1.5" htmlFor="gl-per-min">
                   Máx. envios / minuto (1–60)
@@ -447,21 +425,6 @@ export function RenderOptTab({ data, onStateUpdate }: RenderOptTabProps) {
                   className="w-full px-3 py-2 text-sm font-mono tabular-nums bg-white border border-slate-300 rounded-lg"
                 />
               </div>
-
-              <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1.5" htmlFor="gl-clears">
-                  Máx. apagar PV / minuto (1–30)
-                </label>
-                <input
-                  id="gl-clears"
-                  type="number"
-                  min={1}
-                  max={30}
-                  value={globalMaxClearsPerMin}
-                  onChange={(e) => setGlobalMaxClearsPerMin(Number(e.target.value))}
-                  className="w-full px-3 py-2 text-sm font-mono tabular-nums bg-white border border-slate-300 rounded-lg"
-                />
-              </div>
             </div>
 
             {globalError && (
@@ -478,7 +441,7 @@ export function RenderOptTab({ data, onStateUpdate }: RenderOptTabProps) {
 
             <div className="flex flex-wrap items-center justify-between gap-3">
               <p className="text-xs text-slate-500">
-                Intervalo atual entre figurinhas: {(globalMinDelayMs / 1000).toFixed(1)}s (+ variação automática anti-robô) · Limite de apagar conversa protege contra erro 429.
+                Intervalo atual entre figurinhas: {(globalMinDelayMs / 1000).toFixed(1)}s (+ variação automática anti-robô).
               </p>
               <button
                 type="submit"

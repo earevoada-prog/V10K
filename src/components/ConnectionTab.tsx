@@ -299,18 +299,12 @@ export function ConnectionTab({ data, onStateUpdate }: ConnectionTabProps) {
           <p className="mt-1 text-xs text-slate-500">Sem verificação pesada de grupo</p>
         </div>
         <div className="bg-white border border-slate-200 rounded-xl p-4">
-          <p className="text-xs font-medium text-slate-500">
-            {config.privateModeEnabled ? 'Conversas limpas (PV)' : 'PVs apagados (não-ADM)'}
-          </p>
+          <p className="text-xs font-medium text-slate-500">Boas-vindas enviadas</p>
           <p className="mt-1 text-2xl font-bold text-slate-900 font-mono tabular-nums">
-            {config.stats.deletedPrivateMsgs}
+            {config.stats.welcomesSent}
           </p>
           <p className="mt-1 text-xs text-slate-500">
-            {config.privateModeEnabled
-              ? config.privateAutoClearEnabled
-                ? 'Privado ativo com auto-limpeza'
-                : 'Atendimento privado ativo'
-              : 'Somente grupos respondem'}
+            {config.targetGroupName ? config.targetGroupName : 'Somente grupo ativo'}
           </p>
         </div>
         <div className="bg-white border border-slate-200 rounded-xl p-4">
@@ -648,9 +642,7 @@ export function ConnectionTab({ data, onStateUpdate }: ConnectionTabProps) {
 
         {bot.queue.length === 0 ? (
           <div className="p-6 text-center text-sm text-slate-500">
-            {config.privateModeEnabled
-              ? 'Fila livre no momento. Pedidos enviados nos grupos ou no privado aparecem aqui na hora.'
-              : 'Fila livre no momento. Assim que alguém enviar um comando no grupo, aparece aqui na hora.'}
+            Fila livre no momento. Assim que alguém enviar um comando no grupo, aparece aqui na hora.
           </div>
         ) : (
           <div className="divide-y divide-slate-200">
@@ -689,7 +681,7 @@ export function ConnectionTab({ data, onStateUpdate }: ConnectionTabProps) {
           <div>
             <h3 className="text-base font-semibold text-slate-900">Atividade em Tempo Real</h3>
             <p className="text-xs text-slate-500">
-              Comandos de grupo, downloads e limpezas automáticas
+              Comandos de grupo, downloads e entregas de figurinhas
             </p>
           </div>
           <span className="text-xs font-mono tabular-nums text-slate-500">
